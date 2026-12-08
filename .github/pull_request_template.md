@@ -1,0 +1,2 @@
+- [ ] Commits are signed off (DCO)
+- [ ] If this changes the specification: TLA+ model updated, model checker passes, conformance traces added
