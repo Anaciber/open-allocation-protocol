@@ -32,6 +32,15 @@ It is meant for any agent that books, reserves or claims something on behalf of 
 | Conformance suite generated from the model's traces | [`conformance/`](conformance/) | planned |
 | MCP server, A2A skill, SDKs in Rust, TypeScript and Python | `sdk/` | planned |
 
+## Try it today
+
+While the specification and the reference arbiter are prepared, two hosted services by Data Farm Network let agents try the same grant-or-conflict behaviour:
+
+- **Genius Lock**, free locks for AI agents, listed in the official MCP Registry as [`com.datafarmnet/genius-lock`](https://registry.modelcontextprotocol.io/v0/servers?search=com.datafarmnet). Every request gets the resource or a clean conflict; nothing is held twice.
+- **Signed usage metrics**: [collisions prevented and lock operations](https://dfn-investor-desk.ignacio-89b.workers.dev/api/metrics), as JSON signed with Ed25519 ([public key](https://dfn-investor-desk.ignacio-89b.workers.dev/.well-known/jwks.json)).
+
+These services are not the reference implementation and are not part of this repository.
+
 ## How it relates to MCP and A2A
 
 - **MCP** and **A2A** let agents call tools and talk to each other.
