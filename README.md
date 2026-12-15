@@ -9,7 +9,7 @@ It is meant for any agent that books, reserves or claims something on behalf of 
 - compute and inference capacity;
 - budget units.
 
-> **Status: early development (0.x).** This repository holds the project's governance documents. The specification, the TLA+ model and the reference arbiter are being prepared for publication (see [ROADMAP.md](ROADMAP.md)).
+> **Status: early development (0.x).** A first draft of the commitment semantics and the TLA+ safety models are published for review. The wire format, the reference arbiter and the conformance suite are still in preparation (see [ROADMAP.md](ROADMAP.md)).
 
 ## What OAP defines
 
@@ -26,8 +26,8 @@ It is meant for any agent that books, reserves or claims something on behalf of 
 
 | Part | Folder | State |
 |---|---|---|
-| Specification | [`spec/`](spec/) | in preparation |
-| TLA+ model and safety properties | [`tla/`](tla/) | in preparation |
+| Specification | [`spec/`](spec/) | draft 0.1 of the commitment semantics; wire format in preparation |
+| TLA+ model and safety properties | [`tla/`](tla/) | models 0.1 and 0.2 published, checked with TLC |
 | Reference arbiter in Rust | [`arbiter/`](arbiter/) | in preparation |
 | Conformance suite generated from the model's traces | [`conformance/`](conformance/) | planned |
 | MCP server, A2A skill, SDKs in Rust, TypeScript and Python | `sdk/` | planned |
