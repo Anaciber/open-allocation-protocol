@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OAP allocation guarantee for USP (draft 0.3)",
+  "description": "Objects defined by the OAP profile for the Universal Scheduling Protocol. Serve a copy of this file at the `schema` URL of your `{reverse-domain}.services.allocation_guarantee` capability entry. Apache-2.0.",
+  "$defs": {
+    "State": {
+      "type": "string",
+      "enum": [
+        "free",
+        "held",
+        "prepared",
+        "committed",
+        "cancelled"
+      ]
+    },
+    "Guarantee": {
+      "type": "string",
+      "enum": [
+        "software",
+        "hardware"
+      ],
+      "description": "Where the fence runs: in software, or in a circuit outside the reach of the software that asks it to write."
+    },
+    "CapabilityEntryFields": {
+      "description": "Fields a business adds to its capability entry, next to version, spec, schema and extends.",
+      "type": "object",
+      "required": [
+        "oap_profile",
+        "guarantee"
+      ],
+      "properties": {
+        "oap_profile": {
+          "type": "string",
+          "pattern": "^oap-usp/[0-9]+\\.[0-9]+$",
+          "examples": [
+            "oap-usp/0.3"
+          ]
+        },
+        "guarantee": {
+          "$ref": "#/$defs/Guarantee"
+        },
+        "evidence": {
+          "type": "boolean",
+          "description": "The business serves the evidence endpoints."
+        },
+        "chains": {
+          "type": "boolean",
+          "description": "The business serves the chain endpoints."
+        }
+      }
+    },
+    "Allocation": {
+      "type": "object",
+      "description": "Returned next to `hold` or `booking`: the last record written for the operation.",
+      "required": [
+        "profile",
+        "operation_id",
+        "epoch",
+        "seq",
+        "from",
+        "to",
+        "guarantee"
+      ],
+      "properties": {
+        "profile": {
+          "type": "string"
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "from": {
+          "$ref": "#/$defs/State"
+        },
+        "to": {
+          "$ref": "#/$defs/State"
+        },
+        "guarantee": {
+          "$ref": "#/$defs/Guarantee"
+        }
+      }
+    },
+    "Record": {
+      "type": "object",
+      "required": [
+        "epoch",
+        "seq",
+        "from",
+        "to"
+      ],
+      "properties": {
+        "resource": {
+          "type": "string",
+          "description": "The capacity unit the record belongs to."
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "from": {
+          "$ref": "#/$defs/State"
+        },
+        "to": {
+          "$ref": "#/$defs/State"
+        },
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "Evidence": {
+      "type": "object",
+      "required": [
+        "profile",
+        "operation_id",
+        "guarantee",
+        "records"
+      ],
+      "properties": {
+        "profile": {
+          "type": "string"
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "guarantee": {
+          "$ref": "#/$defs/Guarantee"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Record"
+          }
+        }
+      }
+    }
+  }
+}

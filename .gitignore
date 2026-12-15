@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+register.jsonl
+report.json
+tla/tla2tools.jar
+tla/states/

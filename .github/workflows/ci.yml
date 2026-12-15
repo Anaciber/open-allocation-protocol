@@ -1,0 +1,76 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  model:
+    name: TLA+ models (TLC)
+    runs-on: ubuntu-latest
+    env:
+      # tla2tools.jar of the TLA+ tools v1.8.0 pre-release, the build tla/README.md reports.
+      TLA_TOOLS_URL: https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - name: Fetch TLC
+        run: curl -fsSL -o tla/tla2tools.jar "$TLA_TOOLS_URL"
+      - name: Configurations that must pass
+        working-directory: tla
+        run: |
+          set -e
+          for c in OapRegister:OapRegister OapReplica:OapReplica OapChain:OapChain; do
+            java -cp tla2tools.jar tlc2.TLC -deadlock -workers auto -config "${c%%:*}.cfg" "${c##*:}.tla" | tee out.txt
+            grep -q "No error has been found" out.txt
+          done
+      - name: Variants that must fail
+        working-directory: tla
+        run: |
+          set -e
+          for c in OapRegisterNoFence:OapRegister OapRegisterNoFenceDouble:OapRegister \
+                   OapReplicaNoFence:OapReplica OapReplicaSingleRead:OapReplica OapChainNoLock:OapChain; do
+            java -cp tla2tools.jar tlc2.TLC -deadlock -workers auto -config "${c%%:*}.cfg" "${c##*:}.tla" > out.txt || true
+            grep -q "Invariant .* is violated" out.txt || { echo "${c%%:*} did not fail"; cat out.txt; exit 1; }
+          done
+
+  arbiter:
+    name: Reference arbiter and checker
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '${{ matrix.python }}' }
+      - run: pip install cryptography pyyaml openapi-spec-validator jsonschema
+      - name: Unit tests
+        working-directory: arbiter/python
+        run: python -m unittest discover -s tests -v
+      - name: Checker against the arbiter
+        run: |
+          (cd arbiter/python && python -m oap_arbiter --port 8377 --test-control --sign &)
+          sleep 2
+          python conformance/oap_check.py --base-url http://127.0.0.1:8377 --test-control --json report.json
+      - name: Checker must find the double allocation when the fence is off
+        run: |
+          (cd arbiter/python && python -m oap_arbiter --port 8378 --test-control --no-fence &)
+          sleep 2
+          python conformance/oap_check.py --base-url http://127.0.0.1:8378 --test-control --only F1,F2 --must-fail F1,F2
+      - name: Profile files are valid
+        run: |
+          python - <<'PY'
+          import json, yaml, jsonschema
+          from openapi_spec_validator import validate
+          validate(yaml.safe_load(open("spec/profiles/usp/oap-usp-additions.openapi.yaml")))
+          jsonschema.Draft202012Validator.check_schema(json.load(open("spec/profiles/usp/allocation_guarantee.schema.json")))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'oap-check-report-${{ matrix.python }}', path: report.json }

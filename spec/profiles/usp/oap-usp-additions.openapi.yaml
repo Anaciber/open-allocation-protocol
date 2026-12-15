@@ -1,12 +1,14 @@
 openapi: 3.1.0
 info:
   title: OAP profile for USP - optional additions
-  version: 0.2.0-draft
+  version: 0.3.0-draft
   summary: Allocation evidence and chained reservations for a USP business.
   description: |
-    Draft 0.2. These operations are optional additions to a Universal Scheduling
+    Draft 0.3. These operations are optional additions to a Universal Scheduling
     Protocol (USP) server that claims the OAP profile. They are not part of USP.
-    See README.md in this folder.
+    See README.md in this folder. Evidence responses may be signed with an HTTP
+    message signature (RFC 9421) covering "@status", "content-digest",
+    "content-type" and "@path";req.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -132,6 +134,7 @@ components:
       type: object
       required: [epoch, seq, from, to]
       properties:
+        resource: { type: string, description: The capacity unit the record belongs to }
         epoch: { type: integer, minimum: 1, description: Epoch of the instance that decided the transition }
         seq: { type: integer, minimum: 1, description: Position in the slot's log }
         from: { $ref: '#/components/schemas/State' }
@@ -141,7 +144,7 @@ components:
       type: object
       required: [profile, operation_id, guarantee, records]
       properties:
-        profile: { type: string, examples: ['oap-usp/0.2'] }
+        profile: { type: string, examples: ['oap-usp/0.3'] }
         operation_id: { type: string }
         guarantee: { type: string, enum: [software, hardware] }
         records:

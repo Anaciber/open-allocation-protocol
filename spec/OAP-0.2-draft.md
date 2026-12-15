@@ -119,7 +119,7 @@ The models also show that each rule is needed: removing the fence, the majority 
 
 ## 7. Conformance
 
-A conformance suite generated from the models' traces is planned (see [`conformance/`](../conformance/)). Until it exists, no implementation can claim OAP conformance.
+A conformance suite generated from the models' traces is planned. A first checker for running servers, written by hand from these rules, is in [`conformance/`](../conformance/). Until the suite exists, no implementation can claim OAP conformance.
 
 ## 8. Open points
 
@@ -127,7 +127,7 @@ This draft is deliberately narrow. The following are not specified yet.
 
 - **Wire format and bindings.** This draft defines no HTTP, MCP or A2A binding of its own. The [USP profile](profiles/usp/) maps the rules onto the Universal Scheduling Protocol.
 - **Relation to other scheduling and commerce protocols.** Only USP is mapped so far.
-- **Signed evidence and mandate binding.** Named in the README, not specified here.
+- **Signed evidence and mandate binding.** The USP profile says how a business signs evidence. Mandate binding is not specified.
 - **Hold duration, quotas and owner rules.** Left to the owner in this draft.
 - **Liveness.** The models check safety only.
 - **Several chained operations at once**, and the replicated register inside a chain.
