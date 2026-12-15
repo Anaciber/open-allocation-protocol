@@ -58,6 +58,8 @@ jobs:
           (cd arbiter/python && python -m oap_arbiter --port 8377 --test-control --sign &)
           sleep 2
           python conformance/oap_check.py --base-url http://127.0.0.1:8377 --test-control --json report.json
+      - name: Checker through an adapter
+        run: python conformance/oap_check.py --base-url http://127.0.0.1:8377 --test-control --adapter conformance/adapters/partial_example.py
       - name: Checker must find the double allocation when the fence is off
         run: |
           (cd arbiter/python && python -m oap_arbiter --port 8378 --test-control --no-fence &)
