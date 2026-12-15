@@ -4,6 +4,7 @@ Weekly status notes live in [`status/`](status/). This file lists notable change
 
 ## 2026-W51
 
+- **Specification draft 0.2** (15 Dec 2026): one vocabulary across the README, the commitment semantics, the USP profile and the models. The semantics draft gains a Vocabulary section; the README's list of operations now matches it.
 - Draft 0.1 of the commitment semantics published in `spec/` (15 Dec 2026).
 - Draft 0.1 of the OAP profile for the Universal Scheduling Protocol (USP) published in `spec/profiles/usp/`, with an OpenAPI description of its two optional additions (evidence and chained reservations).
 - README: software and hardware implementations of the fence.

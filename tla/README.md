@@ -1,6 +1,6 @@
 # TLA+ model
 
-Safety models of the Open Allocation Protocol, version 0.2 (draft). They are the reference for [`spec/OAP-0.1-draft.md`](../spec/OAP-0.1-draft.md): where the text and the model disagree, the model is right.
+Safety models of the Open Allocation Protocol. They are the reference for [`spec/OAP-0.2-draft.md`](../spec/OAP-0.2-draft.md): where the text and the model disagree, the model is right.
 
 | Module | What it models | Safety properties |
 |---|---|---|

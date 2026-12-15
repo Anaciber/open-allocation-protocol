@@ -1,6 +1,6 @@
 # OAP profile for the Universal Scheduling Protocol (USP)
 
-**Draft 0.1, 15 December 2026.** Published for review. It has not been reviewed by the USP authors or by any UCP council, and it will change.
+**Draft 0.2, 15 December 2026.** Published for review. It has not been reviewed by the USP authors or by any UCP council, and it will change.
 
 USP already tells a business that a slot must not be held or booked twice. This profile says how a business can keep that promise when its booking system fails over, restarts or runs as several instances, and how it can show afterwards that it did.
 
@@ -21,7 +21,7 @@ USP states the outcome:
 
 USP leaves the mechanism to each business. In our reading of the draft, it does not say what a business must do so that these rules still hold when:
 
-- the instance that granted a hold is replaced by another one that does not know about it;
+- the instance that accepted a hold is replaced by another one that does not know about it;
 - two instances both believe they are in charge of the same slot;
 - a store that was behind catches up, or is repaired from a copy;
 - a hold or booking was acknowledged to the agent just before a crash.
@@ -30,7 +30,7 @@ Those are the cases the OAP rules cover. They are checked in the TLA+ models in 
 
 ## 2. How USP maps onto OAP
 
-OAP's terms are those of [`OAP-0.1-draft.md`](../../OAP-0.1-draft.md).
+OAP's terms are those of the Vocabulary section of [`OAP-0.2-draft.md`](../../OAP-0.2-draft.md).
 
 ### 2.1 Roles
 
@@ -89,7 +89,7 @@ USP asks a business to remember an idempotency key for at least 24 hours. Under 
 
 ## 3. What a business must do to claim the profile
 
-A business claims the profile for a service when it keeps all the rules of [`OAP-0.1-draft.md`](../../OAP-0.1-draft.md), Section 5, for the slots of that service. In USP's terms:
+A business claims the profile for a service when it keeps all the rules of [`OAP-0.2-draft.md`](../../OAP-0.2-draft.md), Section 5, for the slots of that service. In USP's terms:
 
 1. **Every hold, release, expiry, booking and cancellation is a record** with an epoch, a position, the state before and the state after.
 2. **The store is the fence.** It accepts a record only from the instance that holds the current epoch for that slot, at the next position, and from the state it has stored. A late or stale instance is refused at the store, whatever it believes.
@@ -102,7 +102,7 @@ A business with a single, non-replicated store keeps rules 1 to 3 and 6. Rules 4
 
 ## 4. The `allocation` object
 
-A business that claims the profile MAY return an `allocation` object next to the `hold` or `booking` in its responses. It lets the platform, the buyer or a third party check later which record granted the resource.
+A business that claims the profile MAY return an `allocation` object next to the `hold` or `booking` in its responses. It lets the platform, the buyer or a third party check later which record committed the resource.
 
 ```json
 {
@@ -115,7 +115,7 @@ A business that claims the profile MAY return an `allocation` object next to the
     "status": "active"
   },
   "allocation": {
-    "profile": "oap-usp/0.1",
+    "profile": "oap-usp/0.2",
     "operation_id": "550e8400-e29b-41d4-a716-446655440000",
     "epoch": 7,
     "seq": 42,
@@ -153,7 +153,7 @@ USP extensions are declared in the business profile with `extends` and a namespa
 ```json
 "org.example.oap.services.allocation_guarantee": [
   {
-    "version": "0.1",
+    "version": "0.2",
     "extends": "dev.usp-protocol.services.availability",
     "guarantee": "software"
   }
@@ -206,4 +206,3 @@ The cases in Section 1 need faults: replacing the instance in charge mid-operati
 - **Signed evidence.** The `allocation` object is not signed in this draft. USP already uses HTTP message signatures (RFC 9421) in places; how evidence should be signed is open.
 - **UCP-native mode.** USP's atomic checkout with UCP (Section 7.5) is not mapped here.
 - **The coordinator of a chain** (Section 7.2).
-- **Vocabulary.** The project README still names request, grant, revoke and dry-run query. This profile uses the terms of the draft. One vocabulary is to be fixed in 0.2.
