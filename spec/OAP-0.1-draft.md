@@ -100,8 +100,8 @@ A conformance suite generated from the models' traces is planned (see [`conforma
 This draft is deliberately narrow. The following are not specified yet.
 
 - **Terminology.** The project README names four operations: request, grant, revoke and dry-run query. This draft uses the terms of the models: hold, confirm, release, cancel and availability query. Roughly, a request that succeeds yields a hold, a confirmed hold is a grant, a cancel is a revocation and the availability query is the dry run. One vocabulary will be fixed in 0.2.
-- **Wire format and bindings.** No HTTP, MCP or A2A binding is defined here.
-- **Relation to existing scheduling and commerce protocols.** How these rules map onto holds already defined elsewhere is future work.
+- **Wire format and bindings.** This draft defines no HTTP, MCP or A2A binding of its own. The [USP profile](profiles/usp/) maps the rules onto the Universal Scheduling Protocol.
+- **Relation to other scheduling and commerce protocols.** Only USP is mapped so far.
 - **Signed evidence and mandate binding.** Named in the README, not specified here.
 - **Hold duration, quotas and owner rules.** Left to the owner in this draft.
 - **Liveness.** The models check safety only.

@@ -1,0 +1,187 @@
+openapi: 3.1.0
+info:
+  title: OAP profile for USP - optional additions
+  version: 0.1.0-draft
+  summary: Allocation evidence and chained reservations for a USP business.
+  description: |
+    Draft 0.1. These operations are optional additions to a Universal Scheduling
+    Protocol (USP) server that claims the OAP profile. They are not part of USP.
+    See README.md in this folder.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: https://business.example.com
+paths:
+  /availability/holds/{hold_id}/allocation:
+    get:
+      operationId: holdAllocationEvidence
+      summary: Records of one hold, in order
+      parameters:
+        - { name: hold_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The records
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Evidence' }
+        '404': { description: Unknown hold }
+  /bookings/{booking_id}/allocation:
+    get:
+      operationId: bookingAllocationEvidence
+      summary: Records of one booking, in order
+      parameters:
+        - { name: booking_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The records
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Evidence' }
+        '404': { description: Unknown booking }
+  /chains:
+    post:
+      operationId: prepareChain
+      summary: Prepare slots of several businesses for one chained operation
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChainRequest' }
+      responses:
+        '201':
+          description: Chain created. Slots are prepared or the chain is aborted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Chain' }
+  /chains/{chain_id}:
+    get:
+      operationId: getChain
+      summary: State of a chain
+      parameters:
+        - $ref: '#/components/parameters/ChainId'
+      responses:
+        '200':
+          description: The chain
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Chain' }
+        '404': { description: Unknown chain }
+  /chains/{chain_id}/commit:
+    post:
+      operationId: commitChain
+      summary: Record the commit decision. Accepted only if every slot is prepared.
+      parameters:
+        - $ref: '#/components/parameters/ChainId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The chain after the decision. It is reported as committed only when every slot is committed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Chain' }
+        '409': { description: 'Not every slot is prepared, or a decision already exists' }
+  /chains/{chain_id}/abort:
+    post:
+      operationId: abortChain
+      summary: Record the abort decision before any commit. Releases every prepared slot.
+      parameters:
+        - $ref: '#/components/parameters/ChainId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The chain after the decision
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Chain' }
+        '409': { description: A commit decision already exists }
+  /chains/{chain_id}/cancel:
+    post:
+      operationId: cancelChain
+      summary: Cancel a committed chain. Cancels every slot of the chain.
+      parameters:
+        - $ref: '#/components/parameters/ChainId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The chain after the decision
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Chain' }
+        '409': { description: The chain is not committed }
+components:
+  parameters:
+    ChainId:
+      name: chain_id
+      in: path
+      required: true
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: The operation identifier. Never reused.
+      schema: { type: string }
+  schemas:
+    State:
+      type: string
+      enum: [free, held, prepared, committed, cancelled]
+    Record:
+      type: object
+      required: [epoch, seq, from, to]
+      properties:
+        epoch: { type: integer, minimum: 1, description: Epoch of the instance that decided the transition }
+        seq: { type: integer, minimum: 1, description: Position in the slot's log }
+        from: { $ref: '#/components/schemas/State' }
+        to: { $ref: '#/components/schemas/State' }
+        recorded_at: { type: string, format: date-time }
+    Evidence:
+      type: object
+      required: [profile, operation_id, guarantee, records]
+      properties:
+        profile: { type: string, examples: ['oap-usp/0.1'] }
+        operation_id: { type: string }
+        guarantee: { type: string, enum: [software, hardware] }
+        records:
+          type: array
+          items: { $ref: '#/components/schemas/Record' }
+    ChainItem:
+      type: object
+      required: [business, service_id, slot_id]
+      properties:
+        business: { type: string, format: uri, description: Base URL of the USP business that owns the slot }
+        service_id: { type: string }
+        slot_id: { type: string }
+        spots: { type: integer, minimum: 1, default: 1 }
+    ChainRequest:
+      type: object
+      required: [items, deadline]
+      properties:
+        items:
+          type: array
+          minItems: 2
+          items: { $ref: '#/components/schemas/ChainItem' }
+        deadline:
+          type: string
+          format: date-time
+          description: After this time, with no decision recorded, any participant may record an abort.
+    Chain:
+      type: object
+      required: [id, decision, items]
+      properties:
+        id: { type: string }
+        decision: { type: string, enum: [none, commit, abort, cancel] }
+        committed:
+          type: boolean
+          description: True only when the decision is commit and every slot is committed.
+        deadline: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/ChainItem'
+              - type: object
+                properties:
+                  state: { $ref: '#/components/schemas/State' }
