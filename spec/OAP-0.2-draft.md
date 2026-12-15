@@ -1,10 +1,36 @@
 # Open Allocation Protocol: commitment semantics
 
-**Draft 0.1, 15 December 2026.** This is an early draft published for review. It will change.
+**Draft 0.2, 15 December 2026.** This is an early draft published for review. It will change.
 
 This document says what it means for an agent to hold, commit and cancel a resource so that no resource is ever committed twice, including when an arbiter fails or is replaced. It is written from the TLA+ models in [`tla/`](../tla/). Where this text and the models disagree, the models are right.
 
 The key words MUST, MUST NOT and MAY are used as in RFC 2119.
+
+## Vocabulary
+
+These terms have the same meaning in the README, in this document, in the profiles and in the models.
+
+| Term | Meaning |
+|---|---|
+| Availability query | A non-binding check of whether a resource is free. |
+| Hold | Setting a resource aside for one operation, for a limited time. |
+| Confirm | Turning a hold into a commitment. |
+| Release | Giving up a hold before it expires. |
+| Expiry | The end of a hold by time. |
+| Cancel | Undoing a commitment. |
+| Commitment | A resource in the `committed` state. |
+| Conflict | The refusal of a hold because the resource is not available. |
+| Operation identifier | The identifier the agent gives to one operation. Never reused. |
+| Record | One written transition of a resource. |
+| Lease | The assignment of a resource to one arbiter. The models call the action `Grant`. |
+| Epoch | The number of a lease. A newer lease has a higher epoch. |
+| Fence | The check a register applies before it accepts a record. |
+| Chosen | Said of a record that a majority of replicas holds. |
+| Chain | One operation over resources of several owners, all or nothing. |
+| Prepare | Setting a resource aside for a chain. |
+| Decision | The single recorded outcome of a chain: `commit`, `abort` or, after a commit, `cancel`. |
+
+State names are always `free`, `held`, `prepared`, `committed` and `cancelled`.
 
 ## 1. Roles
 
@@ -99,7 +125,6 @@ A conformance suite generated from the models' traces is planned (see [`conforma
 
 This draft is deliberately narrow. The following are not specified yet.
 
-- **Terminology.** The project README names four operations: request, grant, revoke and dry-run query. This draft uses the terms of the models: hold, confirm, release, cancel and availability query. Roughly, a request that succeeds yields a hold, a confirmed hold is a grant, a cancel is a revocation and the availability query is the dry run. One vocabulary will be fixed in 0.2.
 - **Wire format and bindings.** This draft defines no HTTP, MCP or A2A binding of its own. The [USP profile](profiles/usp/) maps the rules onto the Universal Scheduling Protocol.
 - **Relation to other scheduling and commerce protocols.** Only USP is mapped so far.
 - **Signed evidence and mandate binding.** Named in the README, not specified here.

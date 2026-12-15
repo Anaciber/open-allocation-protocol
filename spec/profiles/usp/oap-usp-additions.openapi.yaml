@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: OAP profile for USP - optional additions
-  version: 0.1.0-draft
+  version: 0.2.0-draft
   summary: Allocation evidence and chained reservations for a USP business.
   description: |
-    Draft 0.1. These operations are optional additions to a Universal Scheduling
+    Draft 0.2. These operations are optional additions to a Universal Scheduling
     Protocol (USP) server that claims the OAP profile. They are not part of USP.
     See README.md in this folder.
   license:
@@ -141,7 +141,7 @@ components:
       type: object
       required: [profile, operation_id, guarantee, records]
       properties:
-        profile: { type: string, examples: ['oap-usp/0.1'] }
+        profile: { type: string, examples: ['oap-usp/0.2'] }
         operation_id: { type: string }
         guarantee: { type: string, enum: [software, hardware] }
         records:
