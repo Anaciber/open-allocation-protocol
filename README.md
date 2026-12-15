@@ -55,7 +55,9 @@ python -m oap_arbiter --test-control --sign &
 python ../../conformance/oap_check.py --base-url http://127.0.0.1:8377 --test-control
 ```
 
-Start it again with `--no-fence` and the checker reports a double allocation. See [`arbiter/`](arbiter/) and [`conformance/`](conformance/).
+**Your API is not USP?** Map your hold, book and cancel calls in a fifty-line adapter ([template](conformance/adapters/template.py)) and run the same checks. Then add your result, pass or fail, to the [results board](conformance/RESULTS.md).
+
+Start the arbiter again with `--no-fence` and the checker reports a double allocation. See [`arbiter/`](arbiter/) and [`conformance/`](conformance/).
 
 Two hosted services by Data Farm Network also let agents try the same hold-or-conflict behaviour:
 

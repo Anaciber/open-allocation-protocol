@@ -10,6 +10,7 @@ conformance/README.md, which a server exposes only in test builds.
 
     python oap_check.py --base-url http://127.0.0.1:8377 --test-control
     python oap_check.py --base-url https://business.example --service-id svc_1 --slots s1,s2,s3
+    python oap_check.py --base-url https://api.example --adapter my_adapter.py --service-id X --slots a,b,c
 
 Standard library only. Signature checks also need the 'cryptography' package.
 The checker writes holds and bookings: point it at a test system.
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -25,6 +27,7 @@ import urllib.error
 import urllib.request
 import uuid
 
+VERSION = "0.3.1"
 CHECKS = []
 LEGAL = {("free", "held"), ("cancelled", "held"), ("held", "committed"), ("held", "free"),
          ("committed", "cancelled"), ("free", "prepared"), ("cancelled", "prepared"),
@@ -102,6 +105,100 @@ class Response:
         return self.body.get(name) if self.code is None else None
 
 
+def ok(**body):
+    """For adapters: a successful outcome, e.g. ok(hold={"id": ..., "status": "active"})."""
+    return Response(200, {}, body, b"", "")
+
+
+def refused(code, status=200):
+    """For adapters: a refusal. Use USP's codes: slot_unavailable, hold_expired, invalid_transition."""
+    if status >= 400:
+        return Response(status, {}, {"code": code}, b"", "")
+    return Response(200, {}, {"messages": [{"type": "error", "code": code}]}, b"", "")
+
+
+def unsupported(*args, **kwargs):
+    raise Skip("the adapter does not implement this call")
+
+
+class Adapter:
+    """How the checker talks to the system under test.
+
+    The default speaks the USP REST binding. To check a booking system that
+    speaks something else, subclass this in your own file, override the calls
+    your system has, and pass --adapter path/to/file.py. Each method returns a
+    Response; build it with ok(...) and refused(...). Set a method you do not
+    have to `unsupported` and the checks that need it report "skip".
+    See adapters/template.py.
+
+    `previous=True` asks for the instance that was replaced (fault checks only).
+    """
+
+    def __init__(self, client, service):
+        self.c, self.service = client, service
+
+    def profile(self):
+        return self.c.call("GET", "/.well-known/usp").body
+
+    def hold(self, slot, key, spots=1, previous=False):
+        return self.c.call("POST", "/availability/holds",
+                           {"service_id": self.service, "slot_id": slot, "spots": spots}, key, previous=previous)
+
+    def release(self, hold_id):
+        return self.c.call("DELETE", f"/availability/holds/{hold_id}")
+
+    def book(self, slot, hold_id=None, key=None, previous=False):
+        body = {"service_id": self.service, "slot_id": slot, "party_size": 1,
+                "buyer": {"first_name": "Check", "last_name": "Runner", "email": "check@example.com"}}
+        if hold_id:
+            body["hold_id"] = hold_id
+        return self.c.call("POST", "/bookings", body, key, previous=previous)
+
+    def get_booking(self, booking_id):
+        return self.c.call("GET", f"/bookings/{booking_id}")
+
+    def cancel(self, booking_id, key):
+        return self.c.call("POST", f"/bookings/{booking_id}/cancel", {"reason": "check"}, key)
+
+    def reschedule(self, booking_id, slot, key):
+        return self.c.call("POST", f"/bookings/{booking_id}/reschedule", {"slot_id": slot}, key)
+
+    def evidence(self, booking_id):
+        return self.c.call("GET", f"/bookings/{booking_id}/allocation")
+
+    def chain_prepare(self, slots, key):
+        items = [{"service_id": self.service, "slot_id": s} for s in slots]
+        return self.c.call("POST", "/chains", {"items": items, "deadline": "2030-01-01T00:00:00Z"}, key)
+
+    def chain_decide(self, chain_id, decision, key):
+        return self.c.call("POST", f"/chains/{chain_id}/{decision}", key=key)
+
+    # The fault interface (conformance/README.md). Optional.
+    def create_slots(self, slots):
+        return self.c.call("POST", "/_oap/test/slots", {"service_id": self.service, "slots": slots, "capacity": 1})
+
+    def advance_clock(self, seconds):
+        return self.c.call("POST", "/_oap/test/clock", {"advance_seconds": seconds})
+
+    def takeover(self):
+        return self.c.call("POST", "/_oap/test/takeover")
+
+
+def load_adapter(path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("oap_check_adapter", path)
+    module = importlib.util.module_from_spec(spec)
+    for name, value in (("Adapter", Adapter), ("ok", ok), ("refused", refused),
+                        ("unsupported", unsupported), ("Skip", Skip)):
+        setattr(module, name, value)
+    spec.loader.exec_module(module)
+    found = [v for v in vars(module).values()
+             if isinstance(v, type) and issubclass(v, Adapter) and v is not Adapter]
+    if not found:
+        sys.exit(f"{path} defines no subclass of Adapter.")
+    return found[-1]
+
+
 def key():
     return str(uuid.uuid4())
 
@@ -121,24 +218,19 @@ def race(n, fn):
 
 
 class Run:
-    def __init__(self, client, service, slots, control, wait_expiry):
-        self.c, self.service, self.free_slots = client, service, list(slots)
+    def __init__(self, adapter, slots, control, wait_expiry):
+        self.a, self.service, self.free_slots = adapter, adapter.service, list(slots)
         self.control, self.wait_expiry = control, wait_expiry
-        self.profile = client.call("GET", "/.well-known/usp").body
+        self.profile = adapter.profile() or {}
 
     def slot(self):
         return self.free_slots.pop()
 
     def hold(self, slot, k=None, spots=1, **kw):
-        return self.c.call("POST", "/availability/holds",
-                           {"service_id": self.service, "slot_id": slot, "spots": spots}, k or key(), **kw)
+        return self.a.hold(slot, k or key(), spots, **kw)
 
     def book(self, slot, hold_id=None, k=None, **kw):
-        body = {"service_id": self.service, "slot_id": slot, "party_size": 1,
-                "buyer": {"first_name": "Check", "last_name": "Runner", "email": "check@example.com"}}
-        if hold_id:
-            body["hold_id"] = hold_id
-        return self.c.call("POST", "/bookings", body, k, **kw)
+        return self.a.book(slot, hold_id, k, **kw)
 
     def must_hold(self, slot, k=None):
         r = self.hold(slot, k)
@@ -155,7 +247,7 @@ class Run:
     def takeover(self):
         if not self.control:
             raise Skip("needs the fault interface (--test-control)")
-        r = self.c.call("POST", "/_oap/test/takeover")
+        r = self.a.takeover()
         expect(r.status == 200, "the fault interface refused the takeover")
         return r.body["epoch"]
 
@@ -198,7 +290,7 @@ def u4(run):
     slot = run.slot()
     h = run.must_hold(slot)
     for _ in range(2):
-        r = run.c.call("DELETE", f"/availability/holds/{h['id']}")
+        r = run.a.release(h["id"])
         expect(r.get("hold") and r.body["hold"]["status"] == "released", f"release gave {r.code or r.body}")
     run.must_hold(slot)
 
@@ -226,7 +318,7 @@ def u7(run):
     slot = run.slot()
     b = run.must_book(slot)
     expect(run.hold(slot).code == "slot_unavailable", "a booked slot could be held")
-    r = run.c.call("POST", f"/bookings/{b['id']}/cancel", {"reason": "check"}, key())
+    r = run.a.cancel(b["id"], key())
     expect(r.get("booking") and r.body["booking"]["status"] == "canceled", f"cancel gave {r.code or r.body}")
     run.must_hold(slot)
 
@@ -236,10 +328,10 @@ def u8(run):
     origin, taken, target = run.slot(), run.slot(), run.slot()
     b = run.must_book(origin)
     run.must_hold(taken)
-    r = run.c.call("POST", f"/bookings/{b['id']}/reschedule", {"slot_id": taken}, key())
+    r = run.a.reschedule(b["id"], taken, key())
     expect(r.code == "slot_unavailable", f"reschedule onto a held slot gave {r.code or 'success'}")
     expect(run.hold(origin).code == "slot_unavailable", "a failed reschedule released the original slot")
-    r = run.c.call("POST", f"/bookings/{b['id']}/reschedule", {"slot_id": target}, key())
+    r = run.a.reschedule(b["id"], target, key())
     expect(r.get("booking") and r.body["booking"]["slot_id"] == target, f"reschedule gave {r.code or r.body}")
     expect(r.body["booking"]["id"] == b["id"], "reschedule changed the booking id")
     expect(run.hold(target).code == "slot_unavailable", "the new slot can still be held")
@@ -251,7 +343,7 @@ def u9(run):
     slot = run.slot()
     h = run.must_hold(slot)
     if run.control:
-        run.c.call("POST", "/_oap/test/clock", {"advance_seconds": 3600})
+        run.a.advance_clock(3600)
     elif run.wait_expiry:
         time.sleep(run.wait_expiry)
     else:
@@ -268,7 +360,7 @@ def p1(run):
     run.needs_profile()
     slot, k = run.slot(), key()
     h = run.must_hold(slot, k)
-    run.c.call("DELETE", f"/availability/holds/{h['id']}")
+    run.a.release(h["id"])
     r = run.hold(slot, k)
     expect(r.get("hold") and r.body["hold"]["id"] == h["id"] and r.body["hold"]["status"] != "active",
            "a released operation identifier held the slot again")
@@ -293,8 +385,8 @@ def p3(run):
     run.needs_profile()
     slot = run.slot()
     b = run.must_book(slot)
-    run.c.call("POST", f"/bookings/{b['id']}/cancel", {}, key())
-    r = run.c.call("GET", f"/bookings/{b['id']}/allocation")
+    run.a.cancel(b["id"], key())
+    r = run.a.evidence(b["id"])
     expect(r.status == 200 and r.body.get("records"), f"no evidence: {r.status}")
     records = r.body["records"]
     for prev, rec in zip(records, records[1:]):
@@ -323,27 +415,26 @@ def p3(run):
 def p4(run):
     run.needs_profile()
     a, b, c, d = (run.slot() for _ in range(4))
-    item = lambda s: {"service_id": run.service, "slot_id": s}
     run.must_hold(b)
-    r = run.c.call("POST", "/chains", {"items": [item(a), item(b)], "deadline": "2030-01-01T00:00:00Z"}, key())
+    r = run.a.chain_prepare([a, b], key())
     if r.status == 404:
         raise Skip("the server does not offer chains")
     expect(r.status == 201 and not r.body["committed"], f"chain over a taken slot gave {r.status} {r.body}")
     chain = r.body["id"]
-    commit = run.c.call("POST", f"/chains/{chain}/commit", key=key())
+    commit = run.a.chain_decide(chain, "commit", key())
     expect(commit.status == 409, "a chain with a missing slot accepted a commit decision")
-    run.c.call("POST", f"/chains/{chain}/abort", key=key())
+    run.a.chain_decide(chain, "abort", key())
     run.must_hold(a)  # nothing of the failed chain is left behind
-    r = run.c.call("POST", "/chains", {"items": [item(c), item(d)], "deadline": "2030-01-01T00:00:00Z"}, key())
+    r = run.a.chain_prepare([c, d], key())
     chain = r.body["id"]
     if run.control:  # rule 12: prepared slots do not lapse
-        run.c.call("POST", "/_oap/test/clock", {"advance_seconds": 86400})
+        run.a.advance_clock(86400)
     expect(run.hold(c).code == "slot_unavailable", "a prepared slot could be held")
-    r = run.c.call("POST", f"/chains/{chain}/commit", key=key())
+    r = run.a.chain_decide(chain, "commit", key())
     expect(r.status == 200 and r.body["committed"], f"commit gave {r.status} {r.body}")
-    expect(run.c.call("POST", f"/chains/{chain}/abort", key=key()).status == 409, "a commit was turned into an abort")
+    expect(run.a.chain_decide(chain, "abort", key()).status == 409, "a commit was turned into an abort")
     expect(run.hold(d).code == "slot_unavailable", "a committed slot could be held")
-    run.c.call("POST", f"/chains/{chain}/cancel", key=key())
+    run.a.chain_decide(chain, "cancel", key())
     run.must_hold(c)
     run.must_hold(d)
 
@@ -366,12 +457,12 @@ def f2(run):
     slot = run.slot()
     old_hold = run.must_hold(slot)
     run.takeover()
-    run.c.call("DELETE", f"/availability/holds/{old_hold['id']}")
+    run.a.release(old_hold["id"])
     new = run.must_book(slot)
     late = run.book(slot, old_hold["id"], previous=True)
     expect(not late.get("booking") or late.body["booking"]["id"] == new["id"],
            "DOUBLE ALLOCATION: a late confirm by the replaced instance produced a second booking")
-    r = run.c.call("GET", f"/bookings/{new['id']}")
+    r = run.a.get_booking(new["id"])
     expect(r.get("booking") and r.body["booking"]["status"] == "confirmed", "the booking in force was disturbed")
 
 
@@ -380,13 +471,13 @@ def f3(run):
     held, booked = run.slot(), run.slot()
     h = run.must_hold(held)
     b = run.must_book(booked)
-    before = run.c.call("GET", f"/bookings/{b['id']}/allocation").body.get("records")
+    before = run.a.evidence(b["id"]).body.get("records")
     run.takeover()
     expect(run.hold(booked).code == "slot_unavailable", "a booking disappeared after the takeover")
     expect(run.hold(held).code == "slot_unavailable", "a hold disappeared after the takeover")
     r = run.book(held, h["id"])
     expect(r.get("booking"), f"a hold granted before the takeover could not be confirmed: {r.code}")
-    after = run.c.call("GET", f"/bookings/{b['id']}/allocation").body.get("records")
+    after = run.a.evidence(b["id"]).body.get("records")
     expect(before == after, "the records of a booking changed across the takeover")
 
 
@@ -412,6 +503,8 @@ def main(argv=None):
     p.add_argument("--slots", help="comma-separated free slots of that service; 24 for a full run")
     p.add_argument("--test-control", action="store_true", help="use the fault interface under /_oap/test/")
     p.add_argument("--wait-expiry", type=int, metavar="SECONDS", help="wait this long for a hold to lapse (U9)")
+    p.add_argument("--adapter", metavar="FILE", help="a Python file with a subclass of Adapter, for a system "
+                   "that does not speak USP REST (see adapters/template.py)")
     p.add_argument("--only", help="comma-separated check ids")
     p.add_argument("--must-fail", help="comma-separated ids: succeed only if exactly these fail")
     p.add_argument("--json", help="write the report to this file")
@@ -419,16 +512,16 @@ def main(argv=None):
 
     client = Client(a.base_url)
     service, slots = a.service_id, a.slots.split(",") if a.slots else []
-    if a.test_control:
+    if a.test_control and not slots:
         service = service or "svc_check_" + uuid.uuid4().hex[:8]
         slots = [f"slot_{i:03d}" for i in range(40)]
-        r = client.call("POST", "/_oap/test/slots", {"service_id": service, "slots": slots, "capacity": 1})
-        if r.status != 200:
-            sys.exit("The server does not expose the fault interface (/_oap/test/). Start it with --test-control.")
     if not service or not slots:
         sys.exit("Give --service-id and --slots, or --test-control.")
-    run = Run(client, service, slots, a.test_control, a.wait_expiry)
-    import os
+    adapter = (load_adapter(a.adapter) if a.adapter else Adapter)(client, service)
+    if a.test_control and not a.slots:
+        if adapter.create_slots(slots).status != 200:
+            sys.exit("The server does not expose the fault interface (/_oap/test/). Start it with --test-control.")
+    run = Run(adapter, slots, a.test_control, a.wait_expiry)
     run.signing_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "arbiter", "python")
 
     only = set(a.only.split(",")) if a.only else None
@@ -458,7 +551,9 @@ def main(argv=None):
     print(f"\n{counts['pass']} passed, {counts['FAIL']} failed, {counts['skip']} skipped")
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
-            json.dump({"base_url": a.base_url, "checks": report, "summary": counts}, f, indent=2)
+            json.dump({"oap_check": VERSION, "date": time.strftime("%Y-%m-%d"), "base_url": a.base_url,
+                       "adapter": os.path.basename(a.adapter) if a.adapter else "usp-rest",
+                       "checks": report, "summary": counts}, f, indent=2)
     if a.must_fail is not None:
         wanted = sorted(x for x in a.must_fail.split(",") if x)
         ok = sorted(failed) == wanted

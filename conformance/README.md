@@ -9,6 +9,8 @@ python conformance/oap_check.py --base-url https://test.business.example \
        --service-id svc_court_001 --slots slot_a,slot_b,slot_c
 ```
 
+**If your system has its own API, not USP,** write an adapter of about fifty lines and pass it with `--adapter`: start from [`adapters/template.py`](adapters/template.py). Results anyone has reported are in [RESULTS.md](RESULTS.md); add yours with the *Checker result* issue template.
+
 Python 3.10 or later, standard library only. The checker creates holds and bookings: point it at a test system. Give it free slots of an `appointment`-type service (one unit per slot); a full run uses 24, and checks that lack slots are skipped. `--json report.json` writes the result to a file. The exit code is 0 when nothing failed.
 
 ## The checks
