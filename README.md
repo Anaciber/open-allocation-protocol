@@ -9,7 +9,7 @@ It is meant for any agent that books, reserves or claims something on behalf of 
 - compute and inference capacity;
 - budget units.
 
-> **Status: early development (0.x).** A first draft of the commitment semantics and the TLA+ safety models are published for review. The wire format, the reference arbiter and the conformance suite are still in preparation (see [ROADMAP.md](ROADMAP.md)).
+> **Status: early development (0.x).** A first draft of the commitment semantics, the TLA+ safety models and a profile for the Universal Scheduling Protocol are published for review. The reference arbiter and the conformance suite are still in preparation (see [ROADMAP.md](ROADMAP.md)).
 
 ## What OAP defines
 
@@ -26,7 +26,8 @@ It is meant for any agent that books, reserves or claims something on behalf of 
 
 | Part | Folder | State |
 |---|---|---|
-| Specification | [`spec/`](spec/) | draft 0.1 of the commitment semantics; wire format in preparation |
+| Specification | [`spec/`](spec/) | draft 0.1 of the commitment semantics |
+| Profile for the Universal Scheduling Protocol (USP) | [`spec/profiles/usp/`](spec/profiles/usp/) | draft 0.1, not yet reviewed outside the project |
 | TLA+ model and safety properties | [`tla/`](tla/) | models 0.1 and 0.2 published, checked with TLC |
 | Reference arbiter in Rust | [`arbiter/`](arbiter/) | in preparation |
 | Conformance suite generated from the model's traces | [`conformance/`](conformance/) | planned |
@@ -51,6 +52,11 @@ OAP is exposed to agents as MCP tools and as an A2A skill.
 ## Implementations
 
 The conformance suite is the contract. Any implementation that passes it, whether in software or in hardware, can claim OAP conformance.
+
+The rules are the same in both cases. What changes is where the fence runs:
+
+- **In software**, as in the reference arbiter planned in this repository. The guarantee is as strong as the system around it.
+- **In hardware**, where a circuit executes the fence and a record that breaks the rule cannot be written, whatever the surrounding software does. Data Farm Network is building such an implementation, Pranaxis, on FPGA. It is a separate, proprietary product and is not part of this repository.
 
 ## Governance and contributing
 
