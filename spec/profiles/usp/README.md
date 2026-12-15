@@ -1,6 +1,6 @@
 # OAP profile for the Universal Scheduling Protocol (USP)
 
-**Draft 0.2, 15 December 2026.** Published for review. It has not been reviewed by the USP authors or by any UCP council, and it will change.
+**Draft 0.3, 15 December 2026.** Published for review. It has not been reviewed by the USP authors or by any UCP council, and it will change. It profiles [`OAP-0.2-draft.md`](../../OAP-0.2-draft.md); the rules of that document are unchanged.
 
 USP already tells a business that a slot must not be held or booked twice. This profile says how a business can keep that promise when its booking system fails over, restarts or runs as several instances, and how it can show afterwards that it did.
 
@@ -53,8 +53,9 @@ OAP's terms are those of the Vocabulary section of [`OAP-0.2-draft.md`](../../OA
 | Create booking with `hold_id` | `POST /bookings` | `usp_bookings_create` | Confirm: `held(op)` → `committed(op)` |
 | Create booking without a hold | `POST /bookings` | `usp_bookings_create` | Hold and confirm, written as two records |
 | Cancel booking | `POST /bookings/{booking_id}/cancel` | `usp_bookings_cancel` | Cancel: `committed(op)` → `cancelled(op)` |
+| Reschedule booking | `POST /bookings/{booking_id}/reschedule` | `usp_bookings_reschedule` | Confirm on the new slot, then cancel on the old one. See Section 2.6. |
 
-A hold with `spots` greater than 1, or a booking with `party_size` greater than 1, takes several resources at once. Under this profile it is an OAP chained operation over those capacity units: all of them or none.
+A hold with `spots` greater than 1 takes several capacity units of the same slot under one operation identifier. The business checks that enough units are available before it writes the first record, and holds all of them or none. If the instance is replaced part-way, the units it did hold lapse like any other hold; no unit is ever held for two operations. A booking with `party_size` lower than the hold's `spots` confirms that many units and releases the rest.
 
 ### 2.3 States
 
@@ -87,6 +88,32 @@ OAP needs one identifier per operation that is never reused. Under this profile:
 
 USP asks a business to remember an idempotency key for at least 24 hours. Under this profile an operation identifier that has held a resource MUST NOT hold it again for as long as the resource's log is kept.
 
+### 2.6 Reschedule
+
+USP's reschedule takes a new slot and frees the old one in one call, and requires that the buyer is never left without a booking (Section 5.3.6). Under this profile it is two ordinary transitions in a fixed order, so the models need no new step:
+
+1. **Hold the new slot,** or use the `hold_id` the platform sent. If it cannot be held, nothing is written and the booking stays where it was.
+2. **Confirm the new slot.** The record names the booking it now belongs to. This record decides the move: from here on the booking is on the new slot.
+3. **Cancel the old slot.** `committed(op)` → `cancelled(op)`, which makes it available again.
+
+Between steps 2 and 3 the booking has both slots. That is deliberate: the old slot is unavailable for a moment longer than needed, and no slot is ever given to two operations. An instance that takes over a slot MUST finish step 3 for every move it finds decided in the log before it answers for that booking. The business MUST NOT report the reschedule as done before step 3 is durable. The operation identifier of the new slot is the `hold_id` if one was sent, and otherwise the `Idempotency-Key` of the reschedule request, which the business MUST then require.
+
+The same pattern covers the other places where one USP call writes several records (a booking for several capacity units, a cancellation of several units): the first record decides, and whoever is in charge afterwards carries it to the end.
+
+### 2.7 UCP-native mode
+
+In UCP-native mode (USP Section 7) the hold is still a USP call and the booking is created inside the UCP checkout. Nothing changes in the rules; only the calls that trigger the transitions do.
+
+| Step in USP Section 7.5 | OAP |
+|---|---|
+| Hold the slot (`POST /availability/holds`) | Hold: available → `held(op)` |
+| Create checkout with the booking extension and `hold_id`; the business creates a pending booking | Confirm: `held(op)` → `committed(op)`. The operation identifier is the `hold_id`. |
+| Create checkout without a hold | Hold and confirm, written as two records. The operation identifier is the checkout's `Idempotency-Key`. |
+| Update, get or complete checkout | No transition. Payment and booking status change; the slot is already committed. |
+| Cancel checkout, or the checkout expires before completion | Cancel: `committed(op)` → `cancelled(op)` |
+
+USP's atomicity guarantee at `complete_checkout` is about payment and booking status. The slot was secured earlier, at checkout creation, so a payment that fails after that point ends in a cancel, never in a slot given to two buyers. The `allocation` object of Section 4 MAY be returned next to the `booking` object inside the checkout.
+
 ## 3. What a business must do to claim the profile
 
 A business claims the profile for a service when it keeps all the rules of [`OAP-0.2-draft.md`](../../OAP-0.2-draft.md), Section 5, for the slots of that service. In USP's terms:
@@ -115,7 +142,7 @@ A business that claims the profile MAY return an `allocation` object next to the
     "status": "active"
   },
   "allocation": {
-    "profile": "oap-usp/0.2",
+    "profile": "oap-usp/0.3",
     "operation_id": "550e8400-e29b-41d4-a716-446655440000",
     "epoch": 7,
     "seq": 42,
@@ -135,32 +162,43 @@ A business that claims the profile MAY return an `allocation` object next to the
 | `from`, `to` | string | OAP state before and after: `free`, `held`, `prepared`, `committed`, `cancelled`. |
 | `guarantee` | string | `software` or `hardware`. See Section 5. |
 
-A platform that does not know the object ignores it. Signing the object is not specified in this draft.
+A platform that does not know the object ignores it. The object is a pointer, not a proof: the proof is the evidence of Section 7.1, which can be signed.
 
 ## 5. Guarantee levels
 
 The rules are the same whoever executes them. What differs is where the fence of rule 2 runs.
 
-- **`software`.** The fence is code in the business's booking system or in an arbiter such as the reference arbiter planned in this repository. It is as trustworthy as the system around it and the people who operate it.
+- **`software`.** The fence is code in the business's booking system or in an arbiter such as the [reference arbiter](../../../arbiter/) in this repository. It is as trustworthy as the system around it and the people who operate it.
 - **`hardware`.** The fence is executed by a circuit, outside the reach of the software that asks it to write. A record that breaks the rule cannot be written, whatever the surrounding system does. This is the level for a business that must show a third party that the rule could not have been bypassed.
 
 Data Farm Network is building a hardware implementation of the fence, **Pranaxis**, on FPGA. It is a separate, proprietary product and is not part of this repository. Any other hardware implementation that keeps the same rules can claim the same level once the conformance suite exists.
 
 ## 6. Declaring the profile
 
-USP extensions are declared in the business profile with `extends` and a namespaced capability name whose `spec` URL must be served from the namespace's own domain (USP Section 2.5). The OAP project does not have a domain yet, so this draft does not fix a capability name. The example uses a placeholder on a reserved domain:
+USP extensions are declared in the business profile with `extends` and a namespaced capability name, and the `spec` and `schema` URLs of the entry must be served from the domain of that namespace (USP Section 2.5). UCP asks the same of new extensions: self-host them under a vendor namespace first, and propose them for the shared namespace once several parties use them.
+
+So, until the bodies that govern USP and UCP adopt a name of their own, a business declares the capability **under its own domain**, with the last two segments fixed:
+
+```
+{reverse-domain}.services.allocation_guarantee
+```
 
 ```json
-"org.example.oap.services.allocation_guarantee": [
+"com.example.services.allocation_guarantee": [
   {
-    "version": "0.2",
+    "version": "2026-12-15",
     "extends": "dev.usp-protocol.services.availability",
+    "spec": "https://example.com/oap/usp-profile",
+    "schema": "https://example.com/oap/allocation_guarantee.schema.json",
+    "oap_profile": "oap-usp/0.3",
     "guarantee": "software"
   }
 ]
 ```
 
-The aim is to propose the guarantee to the bodies that govern USP and UCP, so that the final name is theirs to decide.
+The business serves, at the `schema` URL, a copy of [`allocation_guarantee.schema.json`](allocation_guarantee.schema.json) from this folder, and at the `spec` URL a copy of, or a redirect to, this document. USP capability versions are dates; the entry carries the date of the profile draft it implements, and `oap_profile` carries the profile version. A platform recognises the capability by the suffix `.services.allocation_guarantee` together with `oap_profile`, after the origin check USP already requires.
+
+The aim remains that USP and UCP adopt the guarantee, at which point the name is theirs.
 
 ## 7. Two additions USP does not have
 
@@ -168,12 +206,16 @@ These are optional. They are described in [`oap-usp-additions.openapi.yaml`](oap
 
 ### 7.1 Evidence
 
-Returns the records of one hold or booking, in order.
+Returns the records of one hold or booking, in order. Each record names its resource, because one booking may span several capacity units and, after a reschedule, several slots.
 
 | | REST | MCP tool |
 |---|---|---|
 | Evidence of a hold | `GET /availability/holds/{hold_id}/allocation` | `oap_allocation_evidence` |
 | Evidence of a booking | `GET /bookings/{booking_id}/allocation` | `oap_allocation_evidence` |
+
+**Signing.** A business that publishes signing keys in its profile (`keys`, as USP and UCP already define) SHOULD sign evidence responses with an HTTP message signature (RFC 9421), with the same algorithm and encoding USP requires for requests (ES256, raw `r||s`). The signature MUST cover `@status`, `content-digest`, `content-type` and `"@path";req`, so that it binds the body to the hold or booking it was asked about. A signed evidence response is what a platform or a third party keeps.
+
+The signature says who answered and that the answer was not altered. It is put on the HTTP response; the records carry no cryptography, at either guarantee level. What makes a record trustworthy is the fence that accepted it (Section 5).
 
 ### 7.2 Chained reservation across businesses
 
@@ -193,16 +235,23 @@ Who runs the coordinator, and how the participating businesses trust it, is not 
 
 ## 8. Checking a USP server
 
-USP ships a test vector for two platforms racing for the last unit of a slot (`102-concurrent-holds-one-slot`). That checks the rule on a healthy system.
+USP ships a test vector for two platforms racing for the last unit of a slot (`102-concurrent-holds-one-slot`). It is a worked example on paper: it says what a healthy system must answer.
 
-The cases in Section 1 need faults: replacing the instance in charge mid-operation, delivering a write late, restoring a replica that is behind. A checker that drives a USP server through those cases, generated from the traces of the TLA+ models, is planned in [`conformance/`](../../../conformance/). It does not exist yet.
+[`conformance/oap_check.py`](../../../conformance/) is a program that asks a running server. It has three groups of checks:
+
+- **USP.** Races, retries, release, conversion, cancellation, reschedule and expiry, through the USP REST binding only. They run against any USP business that supports holds.
+- **Profile.** The rules this profile adds: identifiers never reused, the `allocation` object, evidence and its signature, chains.
+- **Faults.** The cases of Section 1: the instance in charge is replaced, and the old one writes late. These need a small fault interface that a server exposes only in test builds; it is described in the conformance folder.
+
+The checks are written by hand from the rules. Generating them from the traces of the TLA+ models is still planned, and until then passing the checker is evidence, not a claim of OAP conformance.
 
 ## 9. Open points
 
 - **Review.** Nobody outside this project has reviewed this mapping.
-- **Capability name and namespace** (Section 6).
-- **Reschedule.** USP's reschedule takes a new slot and frees the old one in one call. The models do not cover that combined step yet.
+- **A shared capability name.** Section 6 gives each business a name under its own domain. A single name needs the USP or UCP bodies.
 - **Capacity as units.** Treating a slot of capacity N as N resources is simple to reason about and may be costly for large capacities.
-- **Signed evidence.** The `allocation` object is not signed in this draft. USP already uses HTTP message signatures (RFC 9421) in places; how evidence should be signed is open.
-- **UCP-native mode.** USP's atomic checkout with UCP (Section 7.5) is not mapped here.
-- **The coordinator of a chain** (Section 7.2).
+- **Reschedule in the models.** Section 2.6 uses only transitions the models already check, but the rule that a successor finishes a decided move is a liveness rule, and the models check safety only.
+- **Mandate binding.** Evidence can be signed by the business (Section 7.1). Binding a record to the buyer's mandate (AP2, Verifiable Intent) is not specified.
+- **UCP checkout extension.** Section 2.7 maps the flow. It does not define a UCP extension schema for carrying `allocation` inside a checkout.
+- **The coordinator of a chain** (Section 7.2): who runs it across businesses, and how they trust it.
+- **MCP binding of the additions.** The tool names of Section 7 are proposed; there is no OpenRPC file yet.

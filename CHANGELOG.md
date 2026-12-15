@@ -4,6 +4,10 @@ Weekly status notes live in [`status/`](status/). This file lists notable change
 
 ## 2026-W51
 
+- **USP profile draft 0.3** (15 Dec 2026). Reschedule and UCP-native mode are mapped; evidence responses can be signed (RFC 9421); the capability is declared under each business's own domain, as USP and UCP ask, with a JSON Schema to serve. The rule for holds of several capacity units is restated: all held or none, under one operation identifier. The commitment semantics stay at draft 0.2.
+- **Reference arbiter, single node, in Python** in `arbiter/python/`: the register with its fence, holds, bookings, cancellation, reschedule, chains, evidence and its signature, served through the USP profile. Unit tests include the lease being lost in the middle of an operation.
+- **`oap-check`** in `conformance/`: 17 checks against a running server. Nine use only USP and run against any USP business with holds; four need the profile; four need a fault interface and replace the instance in charge.
+- **Continuous integration**: the model checker on every push (passing configurations and the variants that must fail), the arbiter's tests, and the checker against the arbiter with the fence on and off.
 - **Specification draft 0.2** (15 Dec 2026): one vocabulary across the README, the commitment semantics, the USP profile and the models. The semantics draft gains a Vocabulary section; the README's list of operations now matches it.
 - Draft 0.1 of the commitment semantics published in `spec/` (15 Dec 2026).
 - Draft 0.1 of the OAP profile for the Universal Scheduling Protocol (USP) published in `spec/profiles/usp/`, with an OpenAPI description of its two optional additions (evidence and chained reservations).
