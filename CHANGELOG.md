@@ -4,6 +4,7 @@ Weekly status notes live in [`status/`](status/). This file lists notable change
 
 ## 2026-W51
 
+- Weekly status note for W51 in [`status/2026-W51.md`](status/2026-W51.md) (18 Dec 2026).
 - **`oap-check` 0.3.1** (15 Dec 2026): adapters, so a booking system with its own API can be checked without speaking USP (`--adapter`, template and a working example). A public **results board** (`conformance/RESULTS.md`) and an issue template to report a run. `llms.txt` at the root for agents that read the repository.
 - **USP profile draft 0.3** (15 Dec 2026). Reschedule and UCP-native mode are mapped; evidence responses can be signed (RFC 9421); the capability is declared under each business's own domain, as USP and UCP ask, with a JSON Schema to serve. The rule for holds of several capacity units is restated: all held or none, under one operation identifier. The commitment semantics stay at draft 0.2.
 - **Reference arbiter, single node, in Python** in `arbiter/python/`: the register with its fence, holds, bookings, cancellation, reschedule, chains, evidence and its signature, served through the USP profile. Unit tests include the lease being lost in the middle of an operation.
