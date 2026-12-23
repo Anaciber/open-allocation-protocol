@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 CHECKS = []
 LEGAL = {("free", "held"), ("cancelled", "held"), ("held", "committed"), ("held", "free"),
          ("committed", "cancelled"), ("free", "prepared"), ("cancelled", "prepared"),
@@ -58,10 +58,12 @@ class Client:
     def __init__(self, base, timeout=30):
         self.base, self.timeout = base.rstrip("/"), timeout
 
-    def call(self, method, path, body=None, key=None, previous=False):
+    def call(self, method, path, body=None, key=None, previous=False, not_after=None):
         headers = {"Content-Type": "application/json", "USP-Agent": 'profile="https://oap-check.invalid/profile.json"'}
         if key:
             headers["Idempotency-Key"] = key
+        if not_after:
+            headers["OAP-Not-After"] = not_after
         if previous:
             headers["OAP-Test-Instance"] = "previous"
         data = json.dumps(body).encode() if body is not None else (b"{}" if method == "POST" else None)
@@ -140,9 +142,10 @@ class Adapter:
     def profile(self):
         return self.c.call("GET", "/.well-known/usp").body
 
-    def hold(self, slot, key, spots=1, previous=False):
+    def hold(self, slot, key, spots=1, previous=False, not_after=None):
         return self.c.call("POST", "/availability/holds",
-                           {"service_id": self.service, "slot_id": slot, "spots": spots}, key, previous=previous)
+                           {"service_id": self.service, "slot_id": slot, "spots": spots}, key,
+                           previous=previous, not_after=not_after)
 
     def release(self, hold_id):
         return self.c.call("DELETE", f"/availability/holds/{hold_id}")
@@ -165,6 +168,10 @@ class Adapter:
 
     def evidence(self, booking_id):
         return self.c.call("GET", f"/bookings/{booking_id}/allocation")
+
+    def lookup(self, operation_id):
+        """Profile 2.8: the outcome of an operation identifier."""
+        return self.c.call("GET", f"/operations/{operation_id}/allocation")
 
     def chain_prepare(self, slots, key):
         items = [{"service_id": self.service, "slot_id": s} for s in slots]
@@ -254,6 +261,31 @@ class Run:
     def needs_profile(self):
         if "oap" not in self.profile and not self.control:
             raise Skip("the server does not declare the OAP profile")
+
+    def needs_lookup(self):
+        """Lookups and deadlines are rules of profile 0.4. Older profiles skip these checks."""
+        self.needs_profile()
+        declared = (self.profile.get("oap") or {}).get("profile", "")
+        try:
+            older = tuple(int(x) for x in declared.split("/")[1].split(".")) < (0, 4)
+        except (IndexError, ValueError):
+            older = False
+        if older:
+            raise Skip(f"the server declares {declared}; lookups and deadlines start with oap-usp/0.4")
+
+    def lookup(self, operation_id):
+        r = self.a.lookup(operation_id)
+        expect(r.status == 200 and r.body.get("outcome"),
+               f"no lookup for an operation identifier: {r.status} {r.body}")
+        return r.body
+
+    def expire_holds(self):
+        if self.control:
+            self.a.advance_clock(3600)
+        elif self.wait_expiry:
+            time.sleep(self.wait_expiry)
+        else:
+            raise Skip("needs the fault interface, or --wait-expiry SECONDS")
 
 
 # ----- group 1: any USP business with holds -------------------------------------
@@ -437,6 +469,60 @@ def p4(run):
     run.a.chain_decide(chain, "cancel", key())
     run.must_hold(c)
     run.must_hold(d)
+
+
+@check("P5", "profile", "A lost response can be looked up; an unknown identifier is no_record", 1,
+       "OAP rules 16 and 18 · profile 2.8")
+def p5(run):
+    run.needs_lookup()
+    slot, k = run.slot(), key()
+    run.hold(slot, k)  # as if the response had been lost
+    found = run.lookup(k)
+    expect(found["outcome"] == "held", f"the lookup of a granted hold said {found['outcome']}")
+    expect(found.get("records") and found["records"][-1]["to"] == "held",
+           f"the lookup does not show the record of the hold: {found.get('records')}")
+    again = run.lookup(k)
+    expect(again["records"] == found["records"], "a lookup wrote a record")
+    hold_id = run.hold(slot, k).body["hold"]["id"]
+    run.book(slot, hold_id)
+    expect(run.lookup(k)["outcome"] == "committed", "the lookup did not follow the hold to its booking")
+    nothing = run.lookup(key())
+    expect(nothing["outcome"] == "no_record" and not nothing.get("records"),
+           f"an identifier never sent was reported as {nothing['outcome']}")
+
+
+@check("P6", "profile", "A request after its deadline is refused, and stays refused", 1,
+       "OAP rule 19 · profile 2.8")
+def p6(run):
+    run.needs_lookup()
+    slot, k = run.slot(), key()
+    past = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600 * 24 * 365))
+    try:
+        r = run.a.hold(slot, k, not_after=past)
+    except TypeError:
+        raise Skip("the adapter's hold() takes no not_after") from None
+    expect(not r.get("hold"), "DEADLINE IGNORED: a hold was granted after its OAP-Not-After time")
+    expect(r.code == "deadline_passed", f"a late request was refused with {r.code}, not deadline_passed")
+    retry = run.hold(slot, k)
+    expect(not retry.get("hold"), "a retry without the deadline granted a request that was refused as late")
+    found = run.lookup(k)
+    expect(found["outcome"] == "refused" and found.get("refusal") == "deadline_passed",
+           f"the lookup of a late request said {found['outcome']} {found.get('refusal')}")
+    run.must_hold(slot)  # nothing was held for the late request
+
+
+@check("P7", "profile", "A retry after expiry returns expired, never a new hold", 1,
+       "OAP rules 3 and 15 · profile 2.8")
+def p7(run):
+    run.needs_lookup()
+    slot, k = run.slot(), key()
+    run.must_hold(slot, k)
+    run.expire_holds()
+    r = run.hold(slot, k)
+    expect(not (r.get("hold") and r.body["hold"]["status"] == "active"),
+           "a retry after expiry was answered with an active hold")
+    expect(run.lookup(k)["outcome"] == "expired", "the lookup of a lapsed hold did not say expired")
+    run.must_hold(slot)  # a new identifier gets the slot
 
 
 # ----- group 3: faults (needs the fault interface) --------------------------------

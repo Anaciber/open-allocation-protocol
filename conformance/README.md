@@ -30,12 +30,15 @@ Python 3.10 or later, standard library only. The checker creates holds and booki
 | P2 | Profile | Responses carry the record that decided them (`allocation`) | Profile 4 |
 | P3 | Profile | Evidence is a legal, gapless path of records; its signature verifies | Profile 7.1 |
 | P4 | Profile | A chain commits every slot or none; prepared slots do not lapse; a commit is not turned into an abort | OAP rules 9 to 14 |
+| P5 | Profile | A hold whose response was lost can be looked up; an identifier never sent is `no_record`; a lookup writes nothing | OAP rules 16 and 18 |
+| P6 | Profile | A request after its `OAP-Not-After` time is refused with `deadline_passed`, and a retry does not change that | OAP rule 19 |
+| P7 | Profile | A retry after a hold lapsed returns `expired`, never a new active hold | OAP rules 3 and 15 |
 | F1 | Faults | A replaced instance cannot hold a slot | OAP rule 1 |
 | F2 | Faults | A replaced instance cannot confirm late | OAP rule 1 |
 | F3 | Faults | What was acknowledged survives a takeover | OAP rule 2 |
 | F4 | Faults | Each takeover raises the epoch, and the log goes on from where it was | OAP 1 |
 
-U9 needs time to pass: use the fault interface, or `--wait-expiry SECONDS` with the server's hold duration.
+U9 and P7 need time to pass: use the fault interface, or `--wait-expiry SECONDS` with the server's hold duration. P5 to P7 are skipped for a server that declares a profile older than `oap-usp/0.4`.
 
 ## The fault interface
 

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "OAP allocation guarantee for USP (draft 0.3)",
+  "title": "OAP allocation guarantee for USP (draft 0.4)",
   "description": "Objects defined by the OAP profile for the Universal Scheduling Protocol. Serve a copy of this file at the `schema` URL of your `{reverse-domain}.services.allocation_guarantee` capability entry. Apache-2.0.",
   "$defs": {
     "State": {
@@ -26,14 +26,16 @@
       "type": "object",
       "required": [
         "oap_profile",
-        "guarantee"
+        "guarantee",
+        "request_window_seconds",
+        "operation_retention_seconds"
       ],
       "properties": {
         "oap_profile": {
           "type": "string",
           "pattern": "^oap-usp/[0-9]+\\.[0-9]+$",
           "examples": [
-            "oap-usp/0.3"
+            "oap-usp/0.4"
           ]
         },
         "guarantee": {
@@ -46,6 +48,16 @@
         "chains": {
           "type": "boolean",
           "description": "The business serves the chain endpoints."
+        },
+        "request_window_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How far ahead an OAP-Not-After time may be set (OAP rule 19)."
+        },
+        "operation_retention_seconds": {
+          "type": "integer",
+          "minimum": 86400,
+          "description": "How long the outcome of a finished operation is kept (OAP rule 20). At least request_window_seconds plus the longest processing time, and at least 24 hours."
         }
       }
     },
@@ -137,6 +149,59 @@
         },
         "guarantee": {
           "$ref": "#/$defs/Guarantee"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Record"
+          }
+        }
+      }
+    },
+    "Outcome": {
+      "type": "string",
+      "enum": [
+        "no_record",
+        "refused",
+        "held",
+        "prepared",
+        "committed",
+        "released",
+        "expired",
+        "aborted",
+        "cancelled"
+      ],
+      "description": "What became of one operation identifier (OAP rules 15 to 18)."
+    },
+    "Lookup": {
+      "type": "object",
+      "description": "Answer to GET /operations/{operation_id}/allocation (profile 2.8).",
+      "required": [
+        "profile",
+        "operation_id",
+        "guarantee",
+        "outcome",
+        "records"
+      ],
+      "properties": {
+        "profile": {
+          "type": "string"
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "guarantee": {
+          "$ref": "#/$defs/Guarantee"
+        },
+        "outcome": {
+          "$ref": "#/$defs/Outcome"
+        },
+        "refusal": {
+          "type": "string",
+          "description": "The USP code, when outcome is refused."
+        },
+        "retention_seconds": {
+          "type": "integer"
         },
         "records": {
           "type": "array",

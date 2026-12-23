@@ -23,7 +23,8 @@ class MyAdapter(Adapter):  # noqa: F821 - provided by oap_check
     def profile(self):
         return {}
 
-    def hold(self, slot, key, spots=1, previous=False):
+    def hold(self, slot, key, spots=1, previous=False, not_after=None):
+        # not_after: an RFC 3339 time after which the hold must not be granted (check P6).
         r = self.c.call("POST", f"/v1/venues/{self.service}/locks",
                         {"time_slot": slot, "covers": spots, "request_id": key})
         if r.status == 409:
@@ -53,5 +54,5 @@ class MyAdapter(Adapter):  # noqa: F821 - provided by oap_check
         return ok(booking={"id": booking_id, "status": "canceled"})  # noqa: F821
 
     # Calls this system does not have: the checks that need them are skipped.
-    reschedule = evidence = chain_prepare = chain_decide = unsupported  # noqa: F821
+    reschedule = evidence = lookup = chain_prepare = chain_decide = unsupported  # noqa: F821
     create_slots = advance_clock = takeover = unsupported  # noqa: F821

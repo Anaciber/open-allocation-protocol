@@ -1,11 +1,14 @@
 openapi: 3.1.0
 info:
   title: OAP profile for USP - optional additions
-  version: 0.3.0-draft
-  summary: Allocation evidence and chained reservations for a USP business.
+  version: 0.4.0-draft
+  summary: Allocation evidence, outcome lookup and chained reservations for a USP business.
   description: |
-    Draft 0.3. These operations are optional additions to a Universal Scheduling
+    Draft 0.4. These operations are additions to a Universal Scheduling
     Protocol (USP) server that claims the OAP profile. They are not part of USP.
+    The outcome lookup is required to claim profile 0.4; evidence and chains are
+    optional. A hold, a booking without a hold, a reschedule without a hold_id
+    and a chain prepare may carry the OAP-Not-After header (profile 2.8).
     See README.md in this folder. Evidence responses may be signed with an HTTP
     message signature (RFC 9421) covering "@status", "content-digest",
     "content-type" and "@path";req.
@@ -41,12 +44,29 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Evidence' }
         '404': { description: Unknown booking }
+  /operations/{operation_id}/allocation:
+    get:
+      operationId: operationOutcome
+      summary: Outcome and records of one operation identifier
+      description: |
+        Answers what became of a request whose response the platform may never
+        have seen. Writes nothing. An identifier with nothing recorded gets 200
+        with outcome no_record, not 404 (profile 2.8).
+      parameters:
+        - { name: operation_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The outcome and the records
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Lookup' }
   /chains:
     post:
       operationId: prepareChain
       summary: Prepare slots of several businesses for one chained operation
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/NotAfter'
       requestBody:
         required: true
         content:
@@ -126,6 +146,14 @@ components:
       required: true
       description: The operation identifier. Never reused.
       schema: { type: string }
+    NotAfter:
+      name: OAP-Not-After
+      in: header
+      required: false
+      description: |
+        RFC 3339 time after which the request must not be granted (OAP rule 19).
+        Also accepted on USP's hold, booking and reschedule requests.
+      schema: { type: string, format: date-time }
   schemas:
     State:
       type: string
@@ -144,12 +172,27 @@ components:
       type: object
       required: [profile, operation_id, guarantee, records]
       properties:
-        profile: { type: string, examples: ['oap-usp/0.3'] }
+        profile: { type: string, examples: ['oap-usp/0.4'] }
         operation_id: { type: string }
         guarantee: { type: string, enum: [software, hardware] }
         records:
           type: array
           items: { $ref: '#/components/schemas/Record' }
+    Lookup:
+      allOf:
+        - $ref: '#/components/schemas/Evidence'
+        - type: object
+          required: [outcome]
+          properties:
+            outcome:
+              type: string
+              enum: [no_record, refused, held, prepared, committed, released, expired, aborted, cancelled]
+            refusal:
+              type: string
+              description: The USP code of the refusal, when outcome is refused.
+            retention_seconds:
+              type: integer
+              description: The declared retention period, for reading a no_record answer.
     ChainItem:
       type: object
       required: [business, service_id, slot_id]

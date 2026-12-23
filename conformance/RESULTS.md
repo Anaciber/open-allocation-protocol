@@ -11,7 +11,7 @@ A row may be anonymous ("a restaurant booking platform, sandbox"). Failures are 
 
 ## Reading a row
 
-- **Passed, failed, skipped** count the 17 checks listed in [README.md](README.md). A skip means the system does not offer the call (for example reschedule) or the fault interface, not that it failed.
+- **Passed, failed, skipped** count the 20 checks listed in [README.md](README.md). A skip means the system does not offer the call (for example reschedule) or the fault interface, not that it failed.
 - **Guarantee** is `software` or `hardware` as the USP profile defines them, or `none` if the system does not claim the profile.
 - No row is a claim of OAP conformance. See "What a pass means" in the README.
 

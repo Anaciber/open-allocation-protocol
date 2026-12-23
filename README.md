@@ -9,7 +9,7 @@ It is meant for any agent that books, reserves or claims something on behalf of 
 - compute and inference capacity;
 - budget units.
 
-> **Status: early development (0.x).** Draft 0.2 of the commitment semantics, the TLA+ safety models, a profile for the Universal Scheduling Protocol, a single-node reference arbiter and a checker for running servers are published for review. Nobody outside the project has reviewed them yet (see [ROADMAP.md](ROADMAP.md)).
+> **Status: early development (0.x).** Draft 0.3 of the commitment semantics, the TLA+ safety models, a profile for the Universal Scheduling Protocol, a single-node reference arbiter and a checker for running servers are published for review. Nobody outside the project has reviewed them yet (see [ROADMAP.md](ROADMAP.md)).
 
 ## What OAP defines
 
@@ -22,6 +22,7 @@ It is meant for any agent that books, reserves or claims something on behalf of 
 - **Chained reservations.** Resources of several owners are committed together or not at all.
 - **Epochs and a fence.** Every transition is a record with an epoch. The register refuses records from an arbiter that has been replaced, so a stale hold or commitment is never written after a failover.
 - **A record for every transition.** It says which operation moved the resource from which state to which.
+- **Outcomes an agent can look up.** An agent that lost a response looks up its operation identifier instead of asking again with a new one. A request can carry a deadline after which it is not granted, and the business says how long it keeps outcomes.
 
 Evidence of a hold or a booking can be signed by the business that answers (USP profile, Section 7.1). Binding a record to the buyer's mandate, compatible with AP2 and Verifiable Intent, is planned and not specified yet.
 
@@ -29,12 +30,12 @@ Evidence of a hold or a booking can be signed by the business that answers (USP 
 
 | Part | Folder | State |
 |---|---|---|
-| Specification | [`spec/`](spec/) | draft 0.2 of the commitment semantics |
-| Profile for the Universal Scheduling Protocol (USP) | [`spec/profiles/usp/`](spec/profiles/usp/) | draft 0.3, not yet reviewed outside the project |
+| Specification | [`spec/`](spec/) | draft 0.3 of the commitment semantics |
+| Profile for the Universal Scheduling Protocol (USP) | [`spec/profiles/usp/`](spec/profiles/usp/) | draft 0.4, not yet reviewed outside the project |
 | TLA+ model and safety properties | [`tla/`](tla/) | published, checked with TLC |
 | Reference arbiter, single node, in Python | [`arbiter/python/`](arbiter/python/) | works; written to be read and tested against |
 | Reference arbiter in Rust, replicated | [`arbiter/`](arbiter/) | in preparation |
-| `oap-check`, a checker for running USP servers | [`conformance/`](conformance/) | first version: 17 checks, written by hand from the rules |
+| `oap-check`, a checker for running USP servers | [`conformance/`](conformance/) | 20 checks, written by hand from the rules |
 | Conformance suite generated from the model's traces | [`conformance/`](conformance/) | planned |
 | MCP server, A2A skill, SDKs in Rust, TypeScript and Python | `sdk/` | planned |
 

@@ -10,6 +10,7 @@ import threading
 import unittest
 
 from oap_arbiter import Arbiter, Fenced, Invalid, Refused, Register, Stale
+from oap_arbiter.core import _iso
 
 CATALOG = {"court": {"type": "appointment", "slots": {"s1": 1, "s2": 1, "s3": 1}},
            "class": {"type": "group", "slots": {"g1": 3}}}
@@ -237,6 +238,96 @@ class ArbiterTest(unittest.TestCase):
         self.assertEqual([(r["from"], r["to"]) for r in records],
                          [("free", "held"), ("held", "committed"), ("committed", "cancelled")])
         self.assertEqual([r["seq"] for r in records], [1, 2, 3])
+
+
+class UnknownOutcomeTest(unittest.TestCase):
+    """Rules 15 to 21: lookups, request deadlines and retention."""
+
+    def setUp(self):
+        self.clock = Clock()
+        self.reg = Register()
+        self.a = Arbiter(self.reg, CATALOG, hold_ttl=420, clock=self.clock)
+
+    def at(self, seconds):
+        return _iso(self.clock.now + seconds)
+
+    def test_lookup_answers_a_lost_response(self):
+        h = self.a.hold("court", "s1", 1, "k1")  # the agent never saw this answer
+        found = self.a.lookup("k1")
+        self.assertEqual(found["outcome"], "held")
+        self.assertEqual([(r["from"], r["to"]) for r in found["records"]], [("free", "held")])
+        self.assertEqual(self.a.lookup(h["id"])["outcome"], "held")
+        b = self.a.book("court", "s1", h["id"])
+        self.assertEqual(self.a.lookup("k1")["outcome"], "committed")
+        self.a.cancel(b["id"], key="c1")
+        self.assertEqual(self.a.lookup("k1")["outcome"], "cancelled")
+        self.assertEqual(self.a.lookup("c1")["outcome"], "cancelled")
+
+    def test_empty_lookup_is_no_record(self):
+        found = self.a.lookup("never-sent")
+        self.assertEqual((found["outcome"], found["records"]), ("no_record", []))
+        self.assertEqual(found["retention_seconds"], 30 * 86400)
+
+    def test_lookup_writes_nothing(self):
+        self.a.hold("court", "s1", 1, "k1")
+        self.clock.now += 421
+        before = self.reg.read()
+        self.assertEqual(self.a.lookup("k1")["outcome"], "expired")
+        self.assertEqual(self.reg.read(), before)
+
+    def test_retry_after_expiry_returns_expired(self):
+        self.a.hold("court", "s1", 1, "k1")
+        self.clock.now += 421
+        self.assertEqual(self.a.hold("court", "s1", 1, "k1")["status"], "expired")
+        self.assertEqual(self.a.hold("court", "s1", 1, "k2")["status"], "active")  # a new identifier
+
+    def test_a_late_request_is_refused_and_the_refusal_kept(self):
+        self.assertEqual(code(self.a.hold, "court", "s1", 1, "k1", self.at(-1)), "deadline_passed")
+        self.assertEqual(code(self.a.hold, "court", "s1", 1, "k1"), "deadline_passed")  # no deadline now
+        found = self.a.lookup("k1")
+        self.assertEqual((found["outcome"], found["refusal"]), ("refused", "deadline_passed"))
+        self.assertNotIn("court/s1#1", self.reg.logs)  # nothing was held
+        self.assertEqual(code(self.a.book, "court", "s2", key="b1", not_after=self.at(-1)), "deadline_passed")
+
+    def test_a_granted_request_ignores_its_deadline_on_retry(self):
+        h = self.a.hold("court", "s1", 1, "k1", self.at(60))
+        self.clock.now += 120
+        self.assertIs(self.a.hold("court", "s1", 1, "k1", self.at(-60)), h)
+
+    def test_a_deadline_beyond_the_window_is_rejected_and_not_kept(self):
+        self.assertEqual(code(self.a.hold, "court", "s1", 1, "k1", self.at(901)), "validation_error")
+        self.assertEqual(code(self.a.hold, "court", "s1", 1, "k1", "tomorrow"), "validation_error")
+        self.assertEqual(self.a.lookup("k1")["outcome"], "no_record")
+        self.assertEqual(self.a.hold("court", "s1", 1, "k1", self.at(900))["status"], "active")
+
+    def test_refusals_survive_a_restart(self):
+        path = os.path.join(tempfile.mkdtemp(), "register.jsonl")
+        a = Arbiter(Register(path), CATALOG, clock=self.clock)
+        self.assertEqual(code(a.hold, "court", "s1", 1, "k1", self.at(-1)), "deadline_passed")
+        again = Arbiter(Register(path), CATALOG, clock=self.clock)
+        self.assertEqual(code(again.hold, "court", "s1", 1, "k1"), "deadline_passed")
+        self.assertEqual(again.lookup("k1")["outcome"], "refused")
+
+    def test_a_replaced_instance_does_not_answer_lookups(self):
+        self.a.hold("court", "s1", 1, "k1")
+        new = Arbiter(self.reg, CATALOG, hold_ttl=420, clock=self.clock)
+        new.hold("court", "s2", 1, "k2")
+        with self.assertRaises(Stale):
+            self.a.lookup("k2")  # its view has no k2: it must not say "no record"
+        self.assertEqual(new.lookup("k1")["outcome"], "held")
+
+    def test_chain_outcomes(self):
+        items = [{"service_id": "court", "slot_id": "s1"}, {"service_id": "court", "slot_id": "s2"}]
+        c = self.a.chain_prepare(items, "2027-01-01T00:00:00Z", "c1")
+        self.assertEqual(self.a.lookup("c1")["outcome"], "prepared")
+        self.a.chain_decide(c["id"], "commit")
+        self.assertEqual(self.a.lookup("c1")["outcome"], "committed")
+
+    def test_retention_must_cover_the_window(self):
+        with self.assertRaises(ValueError):
+            Arbiter(Register(), CATALOG, request_window=900, retention=3600)
+        with self.assertRaises(ValueError):
+            Arbiter(Register(), CATALOG, request_window=200000, retention=200030)
 
 
 if __name__ == "__main__":

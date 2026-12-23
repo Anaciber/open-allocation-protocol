@@ -1,8 +1,10 @@
 # Open Allocation Protocol: commitment semantics
 
-**Draft 0.2, 15 December 2026.** This is an early draft published for review. It will change.
+**Draft 0.3, 23 December 2026.** This is an early draft published for review. It will change.
 
-This document says what it means for an agent to hold, commit and cancel a resource so that no resource is ever committed twice, including when an arbiter fails or is replaced. It is written from the TLA+ models in [`tla/`](../tla/). Where this text and the models disagree, the models are right.
+Draft 0.3 adds Section 5.4, on operations whose outcome the agent does not know: a hold whose response was lost, a request that arrives late, a lookup that finds nothing. It comes from the discussion of [issue #15 of the AAIF Agentic Commerce working group](https://github.com/aaif/wg-agentic-commerce/issues/15). Rules 1 to 14 are unchanged.
+
+This document says what it means for an agent to hold, commit and cancel a resource so that no resource is ever committed twice, including when an arbiter fails or is replaced. Rules 1 to 14 are written from the TLA+ models in [`tla/`](../tla/); where this text and the models disagree, the models are right. Rules 15 to 21 are not in the models yet (Section 8).
 
 The key words MUST, MUST NOT and MAY are used as in RFC 2119.
 
@@ -21,6 +23,12 @@ These terms have the same meaning in the README, in this document, in the profil
 | Commitment | A resource in the `committed` state. |
 | Conflict | The refusal of a hold because the resource is not available. |
 | Operation identifier | The identifier the agent gives to one operation. Never reused. |
+| Outcome | What became of one operation, as the owner records it: `refused`, `held`, `prepared`, `committed`, `released`, `expired`, `aborted` or `cancelled`. |
+| Lookup | A request for the recorded outcome of an operation identifier. It writes nothing. |
+| Unknown | The agent's view of an operation it sent and has no outcome for. Never a state in the register. |
+| Request deadline | A time, sent with a request, after which the request is not granted. |
+| Request window | How far ahead a request deadline may be set. Declared by the owner. |
+| Retention period | How long the owner keeps the outcome of a finished operation. Declared by the owner. |
 | Record | One written transition of a resource. |
 | Lease | The assignment of a resource to one arbiter. The models call the action `Grant`. |
 | Epoch | The number of a lease. A newer lease has a higher epoch. |
@@ -62,6 +70,7 @@ A resource is **available** when it is `free` or `cancelled`.
 | Confirm | `held(op)` → `committed(op)` | After the principal's yes. |
 | Release or expiry | `held(op)` → `free` | The agent releases, or the hold's time runs out. |
 | Cancel | `committed(op)` → `cancelled(op)` | Under the owner's cancellation rules. |
+| Lookup | none | Returns the recorded outcome of an operation identifier. |
 
 Every operation carries an **operation identifier** chosen by the agent.
 
@@ -101,6 +110,20 @@ A chained operation needs several resources of different owners at once. It eith
 13. **Apply.** Each arbiter applies the decision when it reads it: `commit` moves `prepared(op)` to `committed(op)`; `abort` moves it to `free`; `cancel` moves `committed(op)` to `cancelled(op)`.
 14. **Report when complete.** An implementation MUST NOT tell the agent the chain is committed before every resource of the chain is `committed(op)`.
 
+### 5.4 Operations whose outcome the agent does not know
+
+An agent can send a request and never learn what happened: the response is lost, the connection drops, the arbiter is replaced while it answers. Asking again with a new identifier can then create a second hold, or a conflict with the agent's own first hold. These rules let the agent find out instead. A request here is a hold, a hold and confirm written together, or a prepare.
+
+15. **One identifier, at most one hold.** An operation identifier creates at most one hold or prepare. A hold ends as `committed`, `released` or `expired`; a prepare as `committed` or `aborted`; a commitment may later be `cancelled`. A request that is not granted ends as `refused`. By rule 3, a repeat after expiry returns `expired` and creates no new hold; an agent that still wants the resource sends a new identifier.
+16. **Lookup.** The owner MUST answer a lookup of an operation identifier with its recorded outcome and the records written for it, also when the response to the original request was lost. A lookup MUST NOT write a record.
+17. **Unknown is the agent's view.** An agent that sent a request and has no outcome MUST treat it as unknown, never as refused or expired. It MAY repeat the request with the same identifier, or look it up. It MUST NOT send a new identifier for the same purpose until the first has an outcome or its request deadline has passed.
+18. **An empty lookup proves nothing before the deadline.** A lookup that finds nothing MUST be answered as "no record", which is distinct from every outcome. Before the request's deadline it does not mean that no hold will follow, because the request may still be in flight. After the deadline, and within the retention period, it means that no hold was or will be granted for that identifier.
+19. **Request deadline.** A request MAY carry a deadline. The arbiter MUST NOT grant a request after its deadline: it refuses it and keeps the refusal under the identifier. The deadline only stops a new grant; a repeat of a request that was granted returns its recorded outcome. The owner declares its request window and MUST refuse a deadline set further ahead than that. An agent SHOULD send a deadline, because without one an empty lookup never becomes conclusive.
+20. **Retention covers the window.** The owner declares a retention period and MUST keep the outcome of every operation identifier for at least that long after the operation ends. The retention period MUST be at least the request window plus the longest time the owner may take to process a request. Otherwise a late request whose outcome was already discarded would look new. Rule 3 holds for as long as the outcome is kept.
+21. **Evidence only advances.** Records MUST NOT be changed or removed within the retention period, so a lookup never reports an earlier outcome than one already reported. An agent that has verified a hold or a commitment MUST NOT downgrade it to unknown because a later lookup failed.
+
+Who acts on an unknown outcome inside an organization (who reconciles it, who keeps further actions on hold, who closes it) is outside these rules. No organizational decision turns an unknown outcome into a success or a failure.
+
 ## 6. Safety properties
 
 An implementation that keeps the rules above has these properties. Each is an invariant checked in the models.
@@ -115,11 +138,13 @@ An implementation that keeps the rules above has these properties. Each is an in
 | Clean abort | With an `abort` decision, no resource stays committed to the chain. | `AbortClean` |
 | Stable decision | A chain's decision is not reverted. | `DecisionStable` |
 
+Rules 15 to 21 are not in the models yet; their properties are not in this table.
+
 The models also show that each rule is needed: removing the fence, the majority read, or the no-expiry rule for prepared resources produces a counterexample. See [`tla/README.md`](../tla/README.md).
 
 ## 7. Conformance
 
-A conformance suite generated from the models' traces is planned. A first checker for running servers, written by hand from these rules, is in [`conformance/`](../conformance/). Until the suite exists, no implementation can claim OAP conformance.
+A conformance suite generated from the models' traces is planned. A first checker for running servers, written by hand from these rules, is in [`conformance/`](../conformance/); checks P5 to P7 cover rules 15 to 19. Until the suite exists, no implementation can claim OAP conformance.
 
 ## 8. Open points
 
@@ -128,6 +153,8 @@ This draft is deliberately narrow. The following are not specified yet.
 - **Wire format and bindings.** This draft defines no HTTP, MCP or A2A binding of its own. The [USP profile](profiles/usp/) maps the rules onto the Universal Scheduling Protocol.
 - **Relation to other scheduling and commerce protocols.** Only USP is mapped so far.
 - **Signed evidence and mandate binding.** The USP profile says how a business signs evidence. Mandate binding is not specified.
+- **What a signature proves.** A signed record shows what the owner attested. Exclusivity can be checked only against the complete ordered log of the resource, because a signer could sign two conflicting records. How a third party obtains that log is not specified.
+- **Rules 15 to 21 in the models.** Lookup, deadlines and retention are not modelled; an empty lookup and a lost response are not states of the current models.
 - **Hold duration, quotas and owner rules.** Left to the owner in this draft.
 - **Liveness.** The models check safety only.
 - **Several chained operations at once**, and the replicated register inside a chain.

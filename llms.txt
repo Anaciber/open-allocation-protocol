@@ -1,6 +1,6 @@
 # Open Allocation Protocol (OAP)
 
-> OAP is an open specification (Apache 2.0) that guarantees a resource held for an AI agent, such as a table, a court, a time slot or a block of compute, is never allocated twice, including after a crash or a failover of the system that grants holds. It adds no calls for the agent: it is a set of rules for the business side of existing booking protocols, with TLA+ models, a reference arbiter and a checker.
+> OAP is an open specification (Apache 2.0) that guarantees a resource held for an AI agent, such as a table, a court, a time slot or a block of compute, is never allocated twice, including after a crash or a failover of the system that grants holds. It changes no call the agent already makes: it is a set of rules for the business side of existing booking protocols, plus an optional lookup and request deadline, with TLA+ models, a reference arbiter and a checker.
 
 Status: early draft (0.x), published for review. Not yet reviewed outside the project. Not an Agentic AI Foundation project.
 
@@ -8,16 +8,18 @@ Status: early draft (0.x), published for review. Not yet reviewed outside the pr
 
 - A business that follows OAP returns an `allocation` object next to a hold or a booking: `{profile, operation_id, epoch, seq, from, to, guarantee}`. It names the record that committed the resource to you.
 - `guarantee` is `software` or `hardware`. `hardware` means the check that prevents double allocation runs in a circuit, outside the reach of the business's software.
-- Always send an `Idempotency-Key` with a hold. Retrying with the same key returns the same hold and never a second one.
+- Always send an `Idempotency-Key` with a hold. Retrying with the same key returns the same hold and never a second one. A retry after the hold lapsed returns `expired`, not a new hold: send a new key if you still want the slot.
+- If a hold request gets no answer, the outcome is unknown, not refused. Retry with the same key, or look it up at `GET /operations/{operation_id}/allocation`. Do not send a new key until the first has an outcome or its deadline has passed.
+- Send `OAP-Not-After` (an RFC 3339 time) with a hold so that a late request is refused. `no_record` from a lookup proves nothing before that time.
 - You can ask for the evidence of a hold or booking at `GET /availability/holds/{hold_id}/allocation` or `GET /bookings/{booking_id}/allocation`. The response may be signed (RFC 9421).
-- A business declares the capability in its USP profile as `{reverse-domain}.services.allocation_guarantee` with `oap_profile: "oap-usp/0.3"`.
+- A business declares the capability in its USP profile as `{reverse-domain}.services.allocation_guarantee` with `oap_profile: "oap-usp/0.4"`.
 
 ## Documents
 
-- [Commitment semantics, draft 0.2](spec/OAP-0.2-draft.md): states, operations and the fourteen rules.
-- [Profile for the Universal Scheduling Protocol, draft 0.3](spec/profiles/usp/README.md): how USP holds, bookings, reschedules and UCP-native checkout map onto the rules.
+- [Commitment semantics, draft 0.3](spec/OAP-0.3-draft.md): states, operations and the twenty-one rules.
+- [Profile for the Universal Scheduling Protocol, draft 0.4](spec/profiles/usp/README.md): how USP holds, bookings, reschedules and UCP-native checkout map onto the rules.
 - [JSON Schema of the profile's objects](spec/profiles/usp/allocation_guarantee.schema.json)
-- [OpenAPI of the optional evidence and chain calls](spec/profiles/usp/oap-usp-additions.openapi.yaml)
+- [OpenAPI of the lookup, evidence and chain calls](spec/profiles/usp/oap-usp-additions.openapi.yaml)
 - [TLA+ models and results](tla/README.md)
 
 ## Tools
