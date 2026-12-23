@@ -11,11 +11,11 @@ Both use the **software** guarantee level: the fence is code. See the [USP profi
 
 ## The Python arbiter
 
-Under a thousand lines, standard library only. It implements [`OAP-0.2-draft.md`](../spec/OAP-0.2-draft.md) for one store and serves it through the [USP profile](../spec/profiles/usp/).
+Under a thousand lines, standard library only. It implements [`OAP-0.3-draft.md`](../spec/OAP-0.3-draft.md) for one store and serves it through the [USP profile](../spec/profiles/usp/).
 
 | File | What it is |
 |---|---|
-| [`oap_arbiter/core.py`](python/oap_arbiter/core.py) | `Register`: the durable log and the fence (rule 1). `Arbiter`: holds, confirms, cancels, reschedules and chains, each written through the fence. |
+| [`oap_arbiter/core.py`](python/oap_arbiter/core.py) | `Register`: the durable log and the fence (rule 1). `Arbiter`: holds, confirms, cancels, reschedules and chains, each written through the fence; lookups by operation identifier and request deadlines (rules 15 to 21). |
 | [`oap_arbiter/server.py`](python/oap_arbiter/server.py) | The HTTP front: the USP calls the profile maps, the evidence and chain additions, and the fault interface for the checker. |
 | [`oap_arbiter/signing.py`](python/oap_arbiter/signing.py) | HTTP message signatures (RFC 9421, ES256) on evidence responses. Optional; needs the `cryptography` package. |
 | [`tests/test_core.py`](python/tests/test_core.py) | Unit tests, including the lease being lost in the middle of a conversion, a move and a chain. |

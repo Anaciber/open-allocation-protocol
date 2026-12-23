@@ -3,8 +3,8 @@
 """HTTP front of the reference arbiter.
 
 It serves the part of the Universal Scheduling Protocol (USP) that the OAP
-profile maps (availability, holds, bookings, cancel, reschedule), the two
-additions of the profile (evidence and chains) and, only when asked with
+profile maps (availability, holds, bookings, cancel, reschedule), the
+additions of the profile (evidence, outcome lookup, chains, request deadlines) and, only when asked with
 --test-control, the fault interface the conformance checker uses.
 
 It is not a complete USP business: no catalog feed, no payments, no webhooks,
@@ -16,6 +16,7 @@ import argparse
 import json
 import re
 import threading
+from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .core import PROFILE, Arbiter, Invalid, Refused, Register, Stale, _iso
@@ -31,7 +32,9 @@ DEMO_CATALOG = {
 class Node:
     """One store and the arbiter instance that currently holds its lease."""
 
-    def __init__(self, path=None, fence=True, hold_ttl=420, catalog=None, signer=None):
+    def __init__(self, path=None, fence=True, hold_ttl=420, catalog=None, signer=None,
+                 request_window=900, retention=30 * 86400):
+        self.request_window, self.retention = request_window, retention
         self.register = Register(path, fence=fence)
         self.catalog = catalog or json.loads(json.dumps(DEMO_CATALOG))
         self.hold_ttl = hold_ttl
@@ -45,7 +48,8 @@ class Node:
         return time.time() + self.offset
 
     def _instance(self):
-        return Arbiter(self.register, self.catalog, self.hold_ttl, self.clock)
+        return Arbiter(self.register, self.catalog, self.hold_ttl, self.clock,
+                       request_window=self.request_window, retention=self.retention)
 
     def takeover(self):
         """A new instance takes the lease. The old one is not told."""
@@ -88,6 +92,8 @@ def profile(node, arb, req):
         "dev.usp-protocol.services.availability": [{"version": USP_VERSION, "holds": True}],
         "dev.usp-protocol.services.booking": [{"version": USP_VERSION}]},
         "oap": {"profile": PROFILE, "guarantee": "software", "epoch": arb.epoch,
+                "request_window_seconds": arb.request_window,
+                "operation_retention_seconds": arb.retention,
                 "test_control": bool(req.server.test_control)}}
     if node.signer:
         body["keys"] = [node.signer.jwk]
@@ -102,7 +108,7 @@ def query(node, arb, req):
 @route("POST", r"/availability/holds")
 def hold(node, arb, req):
     h = arb.hold(req.body.get("service_id"), req.body.get("slot_id"),
-                 int(req.body.get("spots", 1)), req.key)
+                 int(req.body.get("spots", 1)), req.key, req.not_after)
     return 200, envelope(hold=hold_view(h), allocation=arb.allocation([h["op"]]))
 
 
@@ -120,7 +126,7 @@ def hold_evidence(node, arb, req, hold_id):
 @route("POST", r"/bookings")
 def book(node, arb, req):
     b = arb.book(req.body.get("service_id"), req.body.get("slot_id"), req.body.get("hold_id"),
-                 int(req.body.get("party_size", 1)), req.key)
+                 int(req.body.get("party_size", 1)), req.key, req.not_after)
     return 200, envelope(booking=booking_view(b), allocation=arb.allocation(b["ops"]))
 
 
@@ -138,7 +144,7 @@ def cancel(node, arb, req, booking_id):
 
 @route("POST", r"/bookings/([^/]+)/reschedule")
 def reschedule(node, arb, req, booking_id):
-    b = arb.reschedule(booking_id, req.body.get("slot_id"), req.body.get("hold_id"), req.key)
+    b = arb.reschedule(booking_id, req.body.get("slot_id"), req.body.get("hold_id"), req.key, req.not_after)
     return 200, envelope(booking=booking_view(b), allocation=arb.allocation(b["ops"]))
 
 
@@ -147,9 +153,14 @@ def booking_evidence(node, arb, req, booking_id):
     return 200, arb.evidence(arb.get_booking(booking_id)["ops"])
 
 
+@route("GET", r"/operations/([^/]+)/allocation")
+def operation_lookup(node, arb, req, op_id):
+    return 200, arb.lookup(unquote(op_id))
+
+
 @route("POST", r"/chains")
 def chain_prepare(node, arb, req):
-    c = arb.chain_prepare(req.body.get("items", []), req.body.get("deadline"), req.key)
+    c = arb.chain_prepare(req.body.get("items", []), req.body.get("deadline"), req.key, req.not_after)
     return 201, arb.chain_view(c)
 
 
@@ -211,6 +222,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._send(400, {"code": "validation_error", "status": 400, "title": "Invalid JSON"})
         self.key = self.headers.get("Idempotency-Key")
+        self.not_after = self.headers.get("OAP-Not-After")
         path = self.path.split("?")[0]
         if path.startswith("/_oap/test/") and not self.server.test_control:
             return self._send(404, {"code": "not_found", "status": 404, "title": "Not found"})
@@ -267,6 +279,10 @@ def main(argv=None):
     p.add_argument("--data", help="file of the register (JSON lines). In memory if omitted.")
     p.add_argument("--catalog", help="JSON file: {service_id: {type, slots: {slot_id: capacity}}}")
     p.add_argument("--hold-ttl", type=int, default=420, help="seconds a hold lasts (default 420)")
+    p.add_argument("--request-window", type=int, default=900,
+                   help="how far ahead OAP-Not-After may be set, in seconds (default 900)")
+    p.add_argument("--retention", type=int, default=30 * 86400,
+                   help="declared retention of finished operations, in seconds (default 30 days)")
     p.add_argument("--sign", action="store_true", help="sign evidence responses (needs 'cryptography')")
     p.add_argument("--test-control", action="store_true", help="expose the fault interface under /_oap/test/")
     p.add_argument("--no-fence", action="store_true",
@@ -274,6 +290,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     catalog = json.load(open(a.catalog, encoding="utf-8")) if a.catalog else None
     server = make_server(a.host, a.port, path=a.data, fence=not a.no_fence, hold_ttl=a.hold_ttl,
+                         request_window=a.request_window, retention=a.retention,
                          catalog=catalog, signer=signing.Signer() if a.sign else None,
                          test_control=a.test_control)
     print(f"OAP reference arbiter ({PROFILE}) on http://{a.host}:{a.port}  epoch {server.node.current.epoch}"

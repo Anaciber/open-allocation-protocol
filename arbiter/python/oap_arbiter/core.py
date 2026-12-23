@@ -1,8 +1,8 @@
 # Copyright 2026 The Open Allocation Protocol Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Register and single-node arbiter for the Open Allocation Protocol, draft 0.2.
+"""Register and single-node arbiter for the Open Allocation Protocol, draft 0.3.
 
-This module is written to be read next to spec/OAP-0.2-draft.md. Rule numbers
+This module is written to be read next to spec/OAP-0.3-draft.md. Rule numbers
 in the comments are the rule numbers of Section 5 of that document.
 
 It is a reference, not a product: one process, one store, no replication.
@@ -17,7 +17,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-PROFILE = "oap-usp/0.3"
+PROFILE = "oap-usp/0.4"
 AVAILABLE = ("free", "cancelled")
 
 
@@ -49,6 +49,17 @@ def _iso(ts):
     return datetime.fromtimestamp(ts, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _parse_time(value):
+    """An RFC 3339 time as a timestamp. Python 3.10 does not read a trailing Z."""
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00").replace("z", "+00:00"))
+    except (AttributeError, ValueError):
+        raise Invalid("validation_error", "OAP-Not-After is not an RFC 3339 time.") from None
+    if moment.tzinfo is None:
+        raise Invalid("validation_error", "OAP-Not-After needs a time zone offset.")
+    return moment.timestamp()
+
+
 def _digest(*parts):
     return hashlib.sha256("\x1f".join(str(p) for p in parts).encode()).hexdigest()[:20]
 
@@ -72,6 +83,7 @@ class Register:
         self.fence = fence
         self.epoch = 0
         self.logs = {}  # key -> list of records
+        self.refusals = {}  # operation identifier -> (fingerprint, code, content); rule 19
         self.count = 0  # global order of records, used to replay the log
         self._lock = threading.Lock()
         self._file = None
@@ -85,6 +97,8 @@ class Register:
     def _load(self, entry):
         if entry["t"] == "lease":
             self.epoch = entry["epoch"]
+        elif entry["t"] == "refusal":
+            self.refusals[entry["key"]] = (entry["fp"], entry["code"], entry["content"])
         else:
             self.logs.setdefault(entry["key"], []).append(entry["rec"])
             self.count = max(self.count, entry["rec"]["n"])
@@ -126,6 +140,13 @@ class Register:
         with self._lock:
             return {k: list(v) for k, v in self.logs.items()}
 
+    def keep_refusal(self, key, fp, code, content):
+        """Keep a refusal under its operation identifier. It is not a record of any resource."""
+        with self._lock:
+            if key not in self.refusals:
+                self.refusals[key] = (fp, code, content)
+                self._persist({"t": "refusal", "key": key, "fp": fp, "code": code, "content": content})
+
 
 class Arbiter:
     """Decides every transition of the slots of a catalog.
@@ -135,17 +156,25 @@ class Arbiter:
     taken over: this one marks itself stale and stops (see `_write`).
     """
 
-    def __init__(self, register, catalog, hold_ttl=420, clock=None):
+    PROCESSING_ALLOWANCE = 60  # seconds this arbiter may take to process a request (rule 20)
+
+    def __init__(self, register, catalog, hold_ttl=420, clock=None,
+                 request_window=900, retention=30 * 86400):
+        if retention < max(86400, request_window + self.PROCESSING_ALLOWANCE):
+            raise ValueError("The retention period must cover the request window plus processing, "
+                             "and at least 24 hours (rule 20).")
         self.reg = register
         self.catalog = catalog  # {service_id: {"type": ..., "slots": {slot_id: capacity}}}
         self.hold_ttl = hold_ttl
+        # This arbiter never discards an outcome, so it keeps them for longer than it declares.
+        self.request_window, self.retention = request_window, retention
         self.clock = clock or time.time
         self.lock = threading.RLock()
         self.stale = False
         self.epoch = register.grant()
         # Rule 8 with a single store: rebuild the view by reading the whole log.
         self.res, self.holds, self.bookings, self.chains = {}, {}, {}, {}
-        self.ops, self.refused = {}, {}
+        self.ops, self.refused = {}, register.refusals
         records = [(r["n"], k, r) for k, log in register.read().items() for r in log]
         for _, key, rec in sorted(records, key=lambda x: x[0]):
             self._apply(key, rec)
@@ -289,8 +318,22 @@ class Arbiter:
 
     def _refuse(self, key, fp, code, content):
         if key:
-            self.refused[key] = (fp, code, content)
+            self.reg.keep_refusal(key, fp, code, content)
         raise Refused(code, content)
+
+    def _deadline(self, key, fp, not_after):
+        """Rule 19: a request is not granted after its deadline.
+
+        Called only when nothing is recorded for the identifier yet: a repeat of
+        a request that was granted returns its outcome whatever its deadline.
+        """
+        if not not_after:
+            return
+        deadline, now = _parse_time(not_after), self.clock()
+        if deadline - now > self.request_window:
+            raise Invalid("validation_error", "OAP-Not-After is further ahead than the request window.")
+        if now > deadline:
+            self._refuse(key, fp, "deadline_passed", "The request arrived after its OAP-Not-After time.")
 
     # ----- holds ---------------------------------------------------------------
 
@@ -310,14 +353,18 @@ class Arbiter:
                     "held": states.count("held") + states.count("prepared")}})
             return slots
 
-    def hold(self, service_id, slot_id, spots, key):
+    def hold(self, service_id, slot_id, spots, key, not_after=None):
         if not key:
             raise Invalid("validation_error", "This profile requires Idempotency-Key on hold requests.")
         fp = fingerprint(["hold", service_id, slot_id, spots])
         with self.lock:
             ref = self._replay(key, "hold", fp)
             if ref:
-                return self.holds[ref]
+                h = self.holds[ref]
+                if h["status"] == "active":  # a repeat after expiry returns `expired` (rule 15)
+                    self._expire(list(h["units"]))
+                return h
+            self._deadline(key, fp, not_after)
             units = self._units(service_id, slot_id)
             self._expire(units)
             free = self._free(units)
@@ -378,7 +425,7 @@ class Arbiter:
             raise Refused("capacity_exceeded", "The party is larger than the hold.")
         return h
 
-    def book(self, service_id, slot_id, hold_id=None, party_size=1, key=None):
+    def book(self, service_id, slot_id, hold_id=None, party_size=1, key=None, not_after=None):
         fp = fingerprint(["booking", service_id, slot_id, hold_id, party_size])
         with self.lock:
             if not hold_id:
@@ -388,6 +435,7 @@ class Arbiter:
                 ref = self._replay(key, "booking", fp)
                 if ref:
                     return self.bookings[ref]
+                self._deadline(key, fp, not_after)
                 try:  # hold and confirm, written as two records
                     hold_id = self.hold(service_id, slot_id, party_size, "hold:" + key)["id"]
                 except Refused as r:
@@ -418,7 +466,7 @@ class Arbiter:
                             booking_id=booking_id, reason=reason, by=by, ikey=key, fp=fp)
             return b
 
-    def reschedule(self, booking_id, slot_id, hold_id=None, key=None):
+    def reschedule(self, booking_id, slot_id, hold_id=None, key=None, not_after=None):
         """Move a booking. Profile, Section 2.6: confirm the new slot, then cancel the old."""
         fp = fingerprint(["reschedule", booking_id, slot_id, hold_id])
         with self.lock:
@@ -433,6 +481,7 @@ class Arbiter:
                 raise Invalid("validation_error", "The booking is already on that slot.")
             party = b["party_size"]
             if not hold_id:
+                self._deadline(key, fp, not_after)
                 try:
                     hold_id = self.hold(b["service_id"], slot_id, party, "hold:" + key)["id"]
                 except Refused as r:
@@ -449,7 +498,7 @@ class Arbiter:
 
     # ----- chains --------------------------------------------------------------
 
-    def chain_prepare(self, items, deadline, key):
+    def chain_prepare(self, items, deadline, key, not_after=None):
         if not key:
             raise Invalid("validation_error", "Idempotency-Key is required.")
         fp = fingerprint(["chain", items, deadline])
@@ -457,6 +506,7 @@ class Arbiter:
             ref = self._replay(key, "chain", fp)
             if ref:
                 return self.chains[ref]
+            self._deadline(key, fp, not_after)
             if len(items) < 2:
                 raise Invalid("validation_error", "A chain needs at least two items.")
             wanted = []
@@ -543,6 +593,45 @@ class Arbiter:
         return {"profile": PROFILE, "operation_id": last["op"] or last["from_op"],
                 "epoch": last["epoch"], "seq": last["seq"], "from": last["from"],
                 "to": last["to"], "guarantee": "software"}
+
+    def lookup(self, op_id):
+        """Rules 15 to 18: the recorded outcome of an operation identifier. Writes nothing."""
+        with self.lock:
+            # A replaced instance must not answer from its old view: it could say
+            # "no record" for a hold its successor granted. With a single store the
+            # lease directory is the register, so this is the read-side fence.
+            if self.stale or self.reg.epoch != self.epoch:
+                self.stale = True
+                raise Stale()
+            outcome, ops, refusal = "no_record", [], None
+            kind, ref = ("hold", op_id) if op_id in self.holds else self.ops.get(op_id, (None, None, None))[::2]
+            if kind == "hold":
+                h = self.holds[ref]
+                if h["status"] == "converted":
+                    canceled = self.bookings[h["booking_id"]]["status"] == "canceled"
+                    outcome = "cancelled" if canceled else "committed"
+                elif h["status"] == "active":
+                    # A hold ends when its time runs out. The expiry record is
+                    # written later, when the slot is next used: a lookup writes nothing.
+                    outcome = "expired" if h["expires"] <= self.clock() else "held"
+                else:
+                    outcome = h["status"]
+                ops = [h["op"]]
+            elif kind in ("booking", "reschedule", "cancel"):
+                b = self.bookings[ref]
+                outcome, ops = ("cancelled" if b["status"] == "canceled" else "committed"), b["ops"]
+            elif kind == "chain":
+                c = self.chains[ref]
+                outcome = {"none": "prepared", "commit": "committed", "abort": "aborted",
+                           "cancel": "cancelled"}[c["decision"]]
+                ops = [c["op"]]
+            elif op_id in self.refused:
+                outcome, refusal = "refused", self.refused[op_id][1]
+            answer = self.evidence(ops) if ops else {"profile": PROFILE, "guarantee": "software", "records": []}
+            answer.update(operation_id=op_id, outcome=outcome, retention_seconds=self.retention)
+            if refusal:
+                answer["refusal"] = refusal
+            return answer
 
     def evidence(self, ops):
         records = []

@@ -2,6 +2,13 @@
 
 Weekly status notes live in [`status/`](status/). This file lists notable changes.
 
+## 2026-W52
+
+- **Specification draft 0.3** (23 Dec 2026). New Section 5.4, rules 15 to 21, for operations whose outcome the agent does not know: one identifier creates at most one hold; a lookup by operation identifier; "unknown" is the agent's view, never a state in the register; an empty lookup proves nothing before the request's deadline; a request deadline; a retention period that covers the request window; evidence only advances. From the discussion in [AAIF Agentic Commerce WG issue #15](https://github.com/aaif/wg-agentic-commerce/issues/15) with Sascha Witaseck, minikwave and Dr. Islam Gouda. Rules 1 to 14 are unchanged; rules 15 to 21 are not in the models yet.
+- **USP profile draft 0.4** (23 Dec 2026). `GET /operations/{operation_id}/allocation`, the `OAP-Not-After` header and the `deadline_passed` refusal; the capability entry declares `request_window_seconds` and `operation_retention_seconds`. Claiming the profile now requires the lookup.
+- **Reference arbiter**: serves the lookup and honours `OAP-Not-After`. Refusals are now kept in the register file under their identifier, so they survive a restart and a takeover. A replaced instance refuses lookups instead of answering from its old view. **Fix:** a repeated hold request after the hold had lapsed was answered with the old hold still `active`; it now returns `expired`.
+- **`oap-check` 0.4.0**: checks P5 (lookup of a lost response, `no_record`), P6 (request deadline) and P7 (retry after expiry). P7 fails against the arbiter without the fix above.
+
 ## 2026-W51
 
 - **`oap-check` 0.3.1** (15 Dec 2026): adapters, so a booking system with its own API can be checked without speaking USP (`--adapter`, template and a working example). A public **results board** (`conformance/RESULTS.md`) and an issue template to report a run. `llms.txt` at the root for agents that read the repository.

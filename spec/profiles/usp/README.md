@@ -1,10 +1,10 @@
 # OAP profile for the Universal Scheduling Protocol (USP)
 
-**Draft 0.3, 15 December 2026.** Published for review. It has not been reviewed by the USP authors or by any UCP council, and it will change. It profiles [`OAP-0.2-draft.md`](../../OAP-0.2-draft.md); the rules of that document are unchanged.
+**Draft 0.4, 23 December 2026.** Published for review. It has not been reviewed by the USP authors or by any UCP council, and it will change. It profiles [`OAP-0.3-draft.md`](../../OAP-0.3-draft.md). Draft 0.4 adds Section 2.8: a request deadline, a lookup by operation identifier and a declared retention period, for an agent that does not know what became of its request.
 
 USP already tells a business that a slot must not be held or booked twice. This profile says how a business can keep that promise when its booking system fails over, restarts or runs as several instances, and how it can show afterwards that it did.
 
-The profile adds nothing to the calls an agent makes. An agent that speaks USP keeps speaking USP. The profile is a set of rules for the business side, plus a small optional object in the responses.
+The profile changes none of the calls an agent makes. An agent that speaks USP keeps speaking USP. The profile is a set of rules for the business side, a small optional object in the responses, and two optional things an agent may use when it does not know the outcome of a request: a deadline on the request and a lookup by operation identifier (Section 2.8).
 
 It is written against the USP draft `2026-08-20` as found in [wix/universal-scheduling-protocol](https://github.com/wix/universal-scheduling-protocol) at commit `c941ac7` (10 November 2026). Section numbers below are USP's.
 
@@ -30,7 +30,7 @@ Those are the cases the OAP rules cover. They are checked in the TLA+ models in 
 
 ## 2. How USP maps onto OAP
 
-OAP's terms are those of the Vocabulary section of [`OAP-0.2-draft.md`](../../OAP-0.2-draft.md).
+OAP's terms are those of the Vocabulary section of [`OAP-0.3-draft.md`](../../OAP-0.3-draft.md).
 
 ### 2.1 Roles
 
@@ -77,6 +77,8 @@ USP's booking statuses describe the service and the payment. OAP only tracks whe
 | The slot is taken | `slot_unavailable` | Conflict: the hold is refused, no record is written |
 | The hold lapsed before conversion | `hold_expired` | The resource is `free` again; confirm is refused |
 | A repeated request with the same key and parameters | the stored result | Same operation identifier: same outcome, no new record |
+| The request arrived after its `OAP-Not-After` time | `deadline_passed` | Refused; the refusal is kept under the operation identifier (rule 19) |
+| `OAP-Not-After` is further ahead than the declared request window | `validation_error` | Refused, nothing is kept |
 
 ### 2.5 The operation identifier
 
@@ -86,7 +88,7 @@ OAP needs one identifier per operation that is never reused. Under this profile:
 - for a booking made from a hold, it is the `hold_id`;
 - for a booking made without a hold, it is the `Idempotency-Key` of the booking request, which the business MUST then require.
 
-USP asks a business to remember an idempotency key for at least 24 hours. Under this profile an operation identifier that has held a resource MUST NOT hold it again for as long as the resource's log is kept.
+USP asks a business to remember an idempotency key for at least 24 hours. Under this profile an operation identifier that has held a resource MUST NOT hold it again for as long as its outcome is kept, and the business declares that period as `operation_retention_seconds` (Section 6). It MUST be at least 24 hours, and at least `request_window_seconds` plus the longest time the business may take to process a request (rule 20).
 
 ### 2.6 Reschedule
 
@@ -114,9 +116,32 @@ In UCP-native mode (USP Section 7) the hold is still a USP call and the booking 
 
 USP's atomicity guarantee at `complete_checkout` is about payment and booking status. The slot was secured earlier, at checkout creation, so a payment that fails after that point ends in a cancel, never in a slot given to two buyers. The `allocation` object of Section 4 MAY be returned next to the `booking` object inside the checkout.
 
+### 2.8 When the platform does not know the outcome
+
+A platform can send a hold and never see the answer. Rules 15 to 21 of the draft say what it can rely on then. Under this profile:
+
+**Request deadline.** A hold, a booking made without a hold, a reschedule without a `hold_id` and a chain prepare MAY carry the header `OAP-Not-After` (REST) or `_meta.oap.not_after` (MCP): an RFC 3339 time after which the request MUST NOT be granted. A request processed after that time is refused with `deadline_passed`, and the refusal is kept under its operation identifier. A repeat of a request that was granted returns the recorded result whatever its deadline. A deadline further ahead than the declared `request_window_seconds` is refused with `validation_error`. The deadline is not part of the parameters that USP compares on a retry: a retry may repeat it or leave it out.
+
+**Lookup.** `GET /operations/{operation_id}/allocation` (MCP: `oap_operation_lookup`) returns the outcome of an operation identifier and the records written for it. The identifier is whatever the platform sent as the operation identifier of Section 2.5: the `Idempotency-Key` of the request, or a `hold_id`. A lookup writes nothing, and it is signed like the other evidence responses (Section 7.1).
+
+| `outcome` | Meaning |
+|---|---|
+| `no_record` | Nothing is recorded for this identifier. Before the request's deadline this proves nothing: the request may still be in flight. After it, and within the retention period, no hold was or will be granted. |
+| `refused` | The request was not granted. `refusal` carries the USP code (`slot_unavailable`, `deadline_passed`, ...). |
+| `held` | The hold is active. |
+| `prepared` | The slots of a chain are prepared and the chain has no decision yet. |
+| `committed` | The hold was converted, or the chain committed. |
+| `released`, `expired` | The hold ended without a booking. |
+| `aborted` | The chain was aborted. |
+| `cancelled` | The booking, or the committed chain, was cancelled. |
+
+The answer is `200` with `outcome: "no_record"` rather than `404`, so that a platform cannot mistake an unknown identifier for an unknown route.
+
+**What the platform does.** A platform that has no answer to a request treats it as unknown: never as refused, never as expired. It repeats the request with the same `Idempotency-Key`, or looks it up. It does not send a new key for the same slot until the first has an outcome or its deadline has passed. A platform that has verified a hold or a booking does not downgrade it because a later lookup failed. A platform SHOULD send `OAP-Not-After` on every hold: without it, `no_record` never becomes conclusive.
+
 ## 3. What a business must do to claim the profile
 
-A business claims the profile for a service when it keeps all the rules of [`OAP-0.2-draft.md`](../../OAP-0.2-draft.md), Section 5, for the slots of that service. In USP's terms:
+A business claims the profile for a service when it keeps all the rules of [`OAP-0.3-draft.md`](../../OAP-0.3-draft.md), Section 5, for the slots of that service. In USP's terms:
 
 1. **Every hold, release, expiry, booking and cancellation is a record** with an epoch, a position, the state before and the state after.
 2. **The store is the fence.** It accepts a record only from the instance that holds the current epoch for that slot, at the next position, and from the state it has stored. A late or stale instance is refused at the store, whatever it believes.
@@ -124,8 +149,9 @@ A business claims the profile for a service when it keeps all the rules of [`OAP
 4. **Taking over means reading a majority.** An instance that takes charge of a slot rebuilds its state from a majority of replicas and takes the most recent log.
 5. **Repairs come from the instance in charge.** A replica that is behind is repaired by the instance that holds the current epoch, never by copying another replica.
 6. **Operation identifiers are never reused**, as in Section 2.5.
+7. **Outcomes can be looked up**, as in Section 2.8: the business serves the lookup, honours `OAP-Not-After`, and declares `operation_retention_seconds` and `request_window_seconds`.
 
-A business with a single, non-replicated store keeps rules 1 to 3 and 6. Rules 4 and 5 apply as soon as there is more than one replica.
+A business with a single, non-replicated store keeps rules 1 to 3, 6 and 7. Rules 4 and 5 apply as soon as there is more than one replica.
 
 ## 4. The `allocation` object
 
@@ -142,7 +168,7 @@ A business that claims the profile MAY return an `allocation` object next to the
     "status": "active"
   },
   "allocation": {
-    "profile": "oap-usp/0.3",
+    "profile": "oap-usp/0.4",
     "operation_id": "550e8400-e29b-41d4-a716-446655440000",
     "epoch": 7,
     "seq": 42,
@@ -186,12 +212,14 @@ So, until the bodies that govern USP and UCP adopt a name of their own, a busine
 ```json
 "com.example.services.allocation_guarantee": [
   {
-    "version": "2026-12-15",
+    "version": "2026-12-23",
     "extends": "dev.usp-protocol.services.availability",
     "spec": "https://example.com/oap/usp-profile",
     "schema": "https://example.com/oap/allocation_guarantee.schema.json",
-    "oap_profile": "oap-usp/0.3",
-    "guarantee": "software"
+    "oap_profile": "oap-usp/0.4",
+    "guarantee": "software",
+    "request_window_seconds": 900,
+    "operation_retention_seconds": 2592000
   }
 ]
 ```
@@ -200,22 +228,23 @@ The business serves, at the `schema` URL, a copy of [`allocation_guarantee.schem
 
 The aim remains that USP and UCP adopt the guarantee, at which point the name is theirs.
 
-## 7. Two additions USP does not have
+## 7. Additions USP does not have
 
 These are optional. They are described in [`oap-usp-additions.openapi.yaml`](oap-usp-additions.openapi.yaml).
 
 ### 7.1 Evidence
 
-Returns the records of one hold or booking, in order. Each record names its resource, because one booking may span several capacity units and, after a reschedule, several slots.
+Returns the records of one hold, booking or operation, in order. Each record names its resource, because one booking may span several capacity units and, after a reschedule, several slots.
 
 | | REST | MCP tool |
 |---|---|---|
 | Evidence of a hold | `GET /availability/holds/{hold_id}/allocation` | `oap_allocation_evidence` |
 | Evidence of a booking | `GET /bookings/{booking_id}/allocation` | `oap_allocation_evidence` |
+| Outcome of an operation (Section 2.8) | `GET /operations/{operation_id}/allocation` | `oap_operation_lookup` |
 
 **Signing.** A business that publishes signing keys in its profile (`keys`, as USP and UCP already define) SHOULD sign evidence responses with an HTTP message signature (RFC 9421), with the same algorithm and encoding USP requires for requests (ES256, raw `r||s`). The signature MUST cover `@status`, `content-digest`, `content-type` and `"@path";req`, so that it binds the body to the hold or booking it was asked about. A signed evidence response is what a platform or a third party keeps.
 
-The signature says who answered and that the answer was not altered. It is put on the HTTP response; the records carry no cryptography, at either guarantee level. What makes a record trustworthy is the fence that accepted it (Section 5).
+The signature says who answered and that the answer was not altered. It is put on the HTTP response; the records carry no cryptography, at either guarantee level. What makes a record trustworthy is the fence that accepted it (Section 5). A signature does not prove exclusivity by itself: a signer could sign two conflicting records, and only the complete ordered log of the slot shows that none exists.
 
 ### 7.2 Chained reservation across businesses
 
@@ -240,7 +269,7 @@ USP ships a test vector for two platforms racing for the last unit of a slot (`1
 [`conformance/oap_check.py`](../../../conformance/) is a program that asks a running server. It has three groups of checks:
 
 - **USP.** Races, retries, release, conversion, cancellation, reschedule and expiry, through the USP REST binding only. They run against any USP business that supports holds.
-- **Profile.** The rules this profile adds: identifiers never reused, the `allocation` object, evidence and its signature, chains.
+- **Profile.** The rules this profile adds: identifiers never reused, the `allocation` object, evidence and its signature, chains, lookups and request deadlines.
 - **Faults.** The cases of Section 1: the instance in charge is replaced, and the old one writes late. These need a small fault interface that a server exposes only in test builds; it is described in the conformance folder.
 
 The checks are written by hand from the rules. Generating them from the traces of the TLA+ models is still planned, and until then passing the checker is evidence, not a claim of OAP conformance.
@@ -254,4 +283,5 @@ The checks are written by hand from the rules. Generating them from the traces o
 - **Mandate binding.** Evidence can be signed by the business (Section 7.1). Binding a record to the buyer's mandate (AP2, Verifiable Intent) is not specified.
 - **UCP checkout extension.** Section 2.7 maps the flow. It does not define a UCP extension schema for carrying `allocation` inside a checkout.
 - **The coordinator of a chain** (Section 7.2): who runs it across businesses, and how they trust it.
-- **MCP binding of the additions.** The tool names of Section 7 are proposed; there is no OpenRPC file yet.
+- **MCP binding of the additions.** The tool names of Section 7 and the `_meta.oap.not_after` field are proposed; there is no OpenRPC file yet.
+- **Refusals are not records.** A refusal is kept under its identifier (Section 2.8), but it is not a transition of the slot, so it is not in the slot's log and not covered by the fence.
