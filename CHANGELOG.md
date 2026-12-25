@@ -4,6 +4,7 @@ Weekly status notes live in [`status/`](status/). This file lists notable change
 
 ## 2026-W52
 
+- Weekly status note for W52 in [`status/2026-W52.md`](status/2026-W52.md) (25 Dec 2026).
 - **Specification draft 0.3** (23 Dec 2026). New Section 5.4, rules 15 to 21, for operations whose outcome the agent does not know: one identifier creates at most one hold; a lookup by operation identifier; "unknown" is the agent's view, never a state in the register; an empty lookup proves nothing before the request's deadline; a request deadline; a retention period that covers the request window; evidence only advances. From the discussion in [AAIF Agentic Commerce WG issue #15](https://github.com/aaif/wg-agentic-commerce/issues/15) with Sascha Witaseck, minikwave and Dr. Islam Gouda. Rules 1 to 14 are unchanged; rules 15 to 21 are not in the models yet.
 - **USP profile draft 0.4** (23 Dec 2026). `GET /operations/{operation_id}/allocation`, the `OAP-Not-After` header and the `deadline_passed` refusal; the capability entry declares `request_window_seconds` and `operation_retention_seconds`. Claiming the profile now requires the lookup.
 - **Reference arbiter**: serves the lookup and honours `OAP-Not-After`. Refusals are now kept in the register file under their identifier, so they survive a restart and a takeover. A replaced instance refuses lookups instead of answering from its old view. **Fix:** a repeated hold request after the hold had lapsed was answered with the old hold still `active`; it now returns `expired`.
