@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 CHECKS = []
 LEGAL = {("free", "held"), ("cancelled", "held"), ("held", "committed"), ("held", "free"),
          ("committed", "cancelled"), ("free", "prepared"), ("cancelled", "prepared"),
@@ -55,8 +55,8 @@ def expect(condition, message):
 
 
 class Client:
-    def __init__(self, base, timeout=30):
-        self.base, self.timeout = base.rstrip("/"), timeout
+    def __init__(self, base, timeout=30, connector_token=None):
+        self.base, self.timeout, self.connector_token = base.rstrip("/"), timeout, connector_token
 
     def call(self, method, path, body=None, key=None, previous=False, not_after=None):
         headers = {"Content-Type": "application/json", "USP-Agent": 'profile="https://oap-check.invalid/profile.json"'}
@@ -66,6 +66,8 @@ class Client:
             headers["OAP-Not-After"] = not_after
         if previous:
             headers["OAP-Test-Instance"] = "previous"
+        if self.connector_token and path.endswith("/annotations"):
+            headers["Authorization"] = "Bearer " + self.connector_token
         data = json.dumps(body).encode() if body is not None else (b"{}" if method == "POST" else None)
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
         for attempt in range(4):
@@ -173,6 +175,10 @@ class Adapter:
         """Profile 2.8: the outcome of an operation identifier."""
         return self.c.call("GET", f"/operations/{operation_id}/allocation")
 
+    def annotate(self, operation_id, body, key, previous=False):
+        """Profile 2.9: tie a digest to an operation that was committed."""
+        return self.c.call("POST", f"/operations/{operation_id}/annotations", body, key, previous=previous)
+
     def chain_prepare(self, slots, key):
         items = [{"service_id": self.service, "slot_id": s} for s in slots]
         return self.c.call("POST", "/chains", {"items": items, "deadline": "2030-01-01T00:00:00Z"}, key)
@@ -272,6 +278,27 @@ class Run:
             older = False
         if older:
             raise Skip(f"the server declares {declared}; lookups and deadlines start with oap-usp/0.4")
+
+    def needs_annotations(self):
+        """Annotations are rules of profile 0.5. Older profiles skip these checks."""
+        self.needs_profile()
+        declared = (self.profile.get("oap") or {}).get("profile", "")
+        try:
+            older = tuple(int(x) for x in declared.split("/")[1].split(".")) < (0, 5)
+        except (IndexError, ValueError):
+            older = False
+        if older:
+            raise Skip(f"the server declares {declared}; annotations start with oap-usp/0.5")
+        if "oap" in self.profile and not self.profile["oap"].get("annotations"):
+            raise Skip("the server does not declare annotations, which are optional")
+
+    def committed(self):
+        """A slot booked under a known operation identifier. Returns (identifier, booking)."""
+        slot, k = self.slot(), key()
+        h = self.must_hold(slot, k)
+        r = self.book(slot, h["id"])
+        expect(r.get("booking"), f"could not book a held slot: {r.code or r.body}")
+        return k, r.body["booking"]
 
     def lookup(self, operation_id):
         r = self.a.lookup(operation_id)
@@ -525,6 +552,53 @@ def p7(run):
     run.must_hold(slot)  # a new identifier gets the slot
 
 
+def note(n=None):
+    """An annotation body: the name of a scheme and a digest. Never content."""
+    return {"kind": "oap-check/1", "digest": "sha256:" + (uuid.uuid4().hex * 2 if n is None else n)}
+
+
+@check("P8", "profile", "A digest is annotated once on a committed operation, and no record changes", 1,
+       "OAP rules 22 and 24 to 26 · profile 2.9 · model OapAnnotate")
+def p8(run):
+    run.needs_annotations()
+    k, booking = run.committed()
+    before = run.lookup(k)
+    first, a_key = note(), key()
+    results = race(8, lambda i: run.a.annotate(k, first, a_key)) + [run.a.annotate(k, first, key())]
+    expect(all(r.status == 200 and r.code is None for r in results),
+           f"an annotation of a committed operation was not accepted: {[r.code for r in results if r.code]}")
+    r = run.a.annotate(k, note(), key())
+    listed = r.body.get("annotations") or []
+    expect([a.get("aseq") for a in listed] == [1, 2] and listed[0].get("digest") == first["digest"],
+           f"one digest sent nine times and a second one gave {[(a.get('aseq'), a.get('digest')) for a in listed]}")
+    after = run.lookup(k)
+    expect(after["records"] == before["records"] and after["outcome"] == before["outcome"],
+           "an annotation changed the records or the outcome of the operation")
+    expect(after.get("annotations") == listed, "the lookup does not return the annotations as written")
+    expect(all(a.get("state") == "committed" and a.get("epoch") for a in listed),
+           "an annotation does not carry the epoch and the state it was written in")
+    clash = run.a.annotate(k, note(), a_key)
+    expect(clash.status == 409, f"a key reused for another digest got {clash.status} {clash.code}")
+
+
+@check("P9", "profile", "Only a committed operation takes annotations, and only a digest", 2,
+       "OAP rules 23 and 25 · profile 2.9 · model OapAnnotateNoCommitted")
+def p9(run):
+    run.needs_annotations()
+    slot, k = run.slot(), key()
+    run.must_hold(slot, k)
+    for ident, what in ((k, "a hold that was never confirmed"), (key(), "an identifier never sent")):
+        r = run.a.annotate(ident, note(), key())
+        expect(r.code == "not_committed", f"an annotation on {what} got {r.status} {r.code}")
+        expect(not run.lookup(ident).get("annotations"), f"an annotation was kept on {what}")
+    k2, _ = run.committed()
+    for bad in (dict(note(), text="the answer"), {"kind": "oap-check/1"},
+                {"kind": "oap-check/1", "digest": "the answer itself"}):
+        r = run.a.annotate(k2, bad, key())
+        expect(r.status == 400, f"a body that is not just a kind and a digest got {r.status} {r.code}")
+    expect(not run.lookup(k2).get("annotations"), "a malformed annotation was kept")
+
+
 # ----- group 3: faults (needs the fault interface) --------------------------------
 
 @check("F1", "fault", "A replaced instance cannot hold a slot", 1, "OAP rule 1 · model OapRegister")
@@ -582,6 +656,46 @@ def f4(run):
            f"the record after the takeover does not continue the log: {before} then {after}")
 
 
+@check("F5", "fault", "A replaced instance cannot annotate", 1,
+       "OAP rule 22 · model OapAnnotateNoFence")
+def f5(run):
+    run.needs_annotations()
+    k, _ = run.committed()
+    epoch = run.takeover()
+    late = run.a.annotate(k, note(), key(), previous=True)
+    expect(late.code is not None, "the replaced instance wrote an annotation")
+    expect(not run.lookup(k).get("annotations"), "an annotation of the replaced instance is in the register")
+    r = run.a.annotate(k, note(), key())
+    listed = r.body.get("annotations") or []
+    expect(len(listed) == 1 and listed[0].get("epoch") == epoch and listed[0].get("aseq") == 1,
+           f"the instance in charge could not annotate after the takeover: {r.code or listed}")
+
+
+@check("F6", "fault", "A cancelled operation takes annotations only within the declared window", 1,
+       "OAP rule 23 · model OapAnnotateNoWindow")
+def f6(run):
+    run.needs_annotations()
+    window = (run.profile.get("oap") or {}).get("annotation_window_seconds")
+    if "oap" not in run.profile:
+        raise Skip("the server's profile is not visible, so its annotation window is not known")
+    expect(isinstance(window, (int, float)) and window >= 0,
+           "the server declares annotations and no annotation_window_seconds")
+    if not run.control:
+        raise Skip("needs the fault interface (--test-control)")
+    k, booking = run.committed()
+    r = run.a.annotate(k, note(), key())
+    expect(r.code is None, f"could not annotate a committed operation: {r.code}")
+    expect(run.a.cancel(booking["id"], key()).code is None, "could not cancel the booking")
+    r = run.a.annotate(k, note(), key())
+    listed = r.body.get("annotations") or []
+    expect(r.code is None and [a.get("state") for a in listed] == ["committed", "cancelled"],
+           f"within the window, a cancelled operation gave {r.code or [a.get('state') for a in listed]}")
+    run.a.advance_clock(window + 1)
+    r = run.a.annotate(k, note(), key())
+    expect(r.code == "annotation_window_closed", f"after the window, the annotation got {r.status} {r.code}")
+    expect(run.lookup(k).get("annotations") == listed, "the annotations changed after the window closed")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="oap-check", description=__doc__.split("\n\n")[0])
     p.add_argument("--base-url", required=True)
@@ -591,12 +705,13 @@ def main(argv=None):
     p.add_argument("--wait-expiry", type=int, metavar="SECONDS", help="wait this long for a hold to lapse (U9)")
     p.add_argument("--adapter", metavar="FILE", help="a Python file with a subclass of Adapter, for a system "
                    "that does not speak USP REST (see adapters/template.py)")
+    p.add_argument("--connector-token", help="sent as 'Authorization: Bearer' on annotation requests")
     p.add_argument("--only", help="comma-separated check ids")
     p.add_argument("--must-fail", help="comma-separated ids: succeed only if exactly these fail")
     p.add_argument("--json", help="write the report to this file")
     a = p.parse_args(argv)
 
-    client = Client(a.base_url)
+    client = Client(a.base_url, connector_token=a.connector_token)
     service, slots = a.service_id, a.slots.split(",") if a.slots else []
     if a.test_control and not slots:
         service = service or "svc_check_" + uuid.uuid4().hex[:8]

@@ -11,12 +11,12 @@ Both use the **software** guarantee level: the fence is code. See the [USP profi
 
 ## The Python arbiter
 
-Under a thousand lines, standard library only. It implements [`OAP-0.3-draft.md`](../spec/OAP-0.3-draft.md) for one store and serves it through the [USP profile](../spec/profiles/usp/).
+Under a thousand lines, standard library only. It implements [`OAP-0.4-draft.md`](../spec/OAP-0.4-draft.md) for one store and serves it through the [USP profile](../spec/profiles/usp/).
 
 | File | What it is |
 |---|---|
-| [`oap_arbiter/core.py`](python/oap_arbiter/core.py) | `Register`: the durable log and the fence (rule 1). `Arbiter`: holds, confirms, cancels, reschedules and chains, each written through the fence; lookups by operation identifier and request deadlines (rules 15 to 21). |
-| [`oap_arbiter/server.py`](python/oap_arbiter/server.py) | The HTTP front: the USP calls the profile maps, the evidence and chain additions, and the fault interface for the checker. |
+| [`oap_arbiter/core.py`](python/oap_arbiter/core.py) | `Register`: the durable log and the fence (rule 1). `Arbiter`: holds, confirms, cancels, reschedules and chains, each written through the fence; lookups by operation identifier and request deadlines (rules 15 to 21); annotations (rules 22 to 26). |
+| [`oap_arbiter/server.py`](python/oap_arbiter/server.py) | The HTTP front: the USP calls the profile maps, the evidence, annotation and chain additions, and the fault interface for the checker. |
 | [`oap_arbiter/signing.py`](python/oap_arbiter/signing.py) | HTTP message signatures (RFC 9421, ES256) on evidence responses. Optional; needs the `cryptography` package. |
 | [`tests/test_core.py`](python/tests/test_core.py) | Unit tests, including the lease being lost in the middle of a conversion, a move and a chain. |
 
@@ -57,7 +57,8 @@ With the fence off, an instance that has been replaced still writes, and the che
 
 ### What it does and does not do
 
-- **One store.** Rules 1 to 3 and 9 to 14 of the draft. Rules 4 to 8 (replicated register, majority read, repair) need several replicas and are not implemented.
+- **Annotations.** `POST /operations/{operation_id}/annotations` ties a digest to an operation that was committed. `--annotate-window SECONDS` sets how long a cancelled operation still takes them (default 3600). `--connector-token TOKEN` makes the route require `Authorization: Bearer TOKEN`; without it, anyone who reaches the arbiter can annotate.
+- **One store.** Rules 1 to 3, 9 to 14 and 22 to 26 of the draft. Rules 4 to 8 (replicated register, majority read, repair) need several replicas and are not implemented.
 - **The lease directory is the store.** Each start of the arbiter takes a new lease with a higher epoch. Two processes on one file are not supported; in a test, two instances share one register in memory.
 - **Durable before it answers.** Every record is written and synced to disk before the response is sent (rule 2). The whole state is rebuilt from the log on start.
 - **A successor finishes what was decided.** A conversion, a cancellation, a move or a chain decision that reached the log is carried to the end by the next instance. It decides nothing new.

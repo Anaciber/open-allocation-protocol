@@ -1,10 +1,10 @@
 # Open Allocation Protocol: commitment semantics
 
-**Draft 0.3, 23 December 2026.** This is an early draft published for review. It will change.
+**Draft 0.4, 28 December 2026.** This is an early draft published for review. It will change.
 
-Draft 0.3 adds Section 5.4, on operations whose outcome the agent does not know: a hold whose response was lost, a request that arrives late, a lookup that finds nothing. It comes from the discussion of [issue #15 of the AAIF Agentic Commerce working group](https://github.com/aaif/wg-agentic-commerce/issues/15). Rules 1 to 14 are unchanged.
+Draft 0.4 adds Section 5.5, on annotations: a way to tie the digest of an external object to an operation that was committed, without writing a transition. Rules 1 to 21 are unchanged. Draft 0.3 added Section 5.4, on operations whose outcome the agent does not know, from the discussion of [issue #15 of the AAIF Agentic Commerce working group](https://github.com/aaif/wg-agentic-commerce/issues/15).
 
-This document says what it means for an agent to hold, commit and cancel a resource so that no resource is ever committed twice, including when an arbiter fails or is replaced. Rules 1 to 14 are written from the TLA+ models in [`tla/`](../tla/); where this text and the models disagree, the models are right. Rules 15 to 21 are not in the models yet (Section 8).
+This document says what it means for an agent to hold, commit and cancel a resource so that no resource is ever committed twice, including when an arbiter fails or is replaced. Rules 1 to 14 and 22 to 26 are written from the TLA+ models in [`tla/`](../tla/); where this text and the models disagree, the models are right. Rules 15 to 21 are not in the models yet (Section 8).
 
 The key words MUST, MUST NOT and MAY are used as in RFC 2119.
 
@@ -30,6 +30,10 @@ These terms have the same meaning in the README, in this document, in the profil
 | Request window | How far ahead a request deadline may be set. Declared by the owner. |
 | Retention period | How long the owner keeps the outcome of a finished operation. Declared by the owner. |
 | Record | One written transition of a resource. |
+| Annotation | A digest tied to an operation that was committed. Not a record: it changes no resource. |
+| Annotate | Writing an annotation. |
+| Annotation window | How long after its cancellation an operation still takes annotations. Declared by the owner. |
+| Connector | Software the owner authorizes to annotate its operations. |
 | Lease | The assignment of a resource to one arbiter. The models call the action `Grant`. |
 | Epoch | The number of a lease. A newer lease has a higher epoch. |
 | Fence | The check a register applies before it accepts a record. |
@@ -47,7 +51,8 @@ State names are always `free`, `held`, `prepared`, `committed` and `cancelled`.
 - **Owner.** Whoever decides the rules of a resource.
 - **Arbiter.** The component that decides every transition of a resource. One arbiter acts for a resource at a time.
 - **Lease directory.** It assigns each resource to one arbiter and numbers each assignment with an **epoch**. A new assignment gets a higher epoch. The previous arbiter may not learn that it was replaced.
-- **Register.** The durable, ordered log of a resource's transitions. It may be a single store or a set of replicas.
+- **Register.** The durable, ordered log of a resource's transitions. It may be a single store or a set of replicas. It also keeps the annotations of each operation.
+- **Connector.** Software the owner authorizes to annotate its operations: typically the system that delivers what was committed. It is neither the agent nor the arbiter.
 
 ## 2. States of a resource
 
@@ -71,6 +76,7 @@ A resource is **available** when it is `free` or `cancelled`.
 | Release or expiry | `held(op)` → `free` | The agent releases, or the hold's time runs out. |
 | Cancel | `committed(op)` → `cancelled(op)` | Under the owner's cancellation rules. |
 | Lookup | none | Returns the recorded outcome of an operation identifier. |
+| Annotate | none | Ties a digest to an operation that was committed. Writes no record. |
 
 Every operation carries an **operation identifier** chosen by the agent.
 
@@ -82,6 +88,14 @@ Every transition is written as a **record** with four fields:
 - `seq`: its position in the resource's log, starting at 1;
 - `from`: the state before;
 - `to`: the state after.
+
+An **annotation** is not a record. It belongs to an operation, not to a resource, and has these fields:
+
+- `epoch`: the epoch of the arbiter that wrote it;
+- `aseq`: its position among the annotations of that operation, starting at 1;
+- `kind`: the name and version of the scheme the digest follows, chosen by whoever defines the annotated object;
+- `digest`: the digest of that object;
+- `state`: whether the operation was `committed` or `cancelled` when the annotation was written.
 
 ## 5. Rules
 
@@ -122,6 +136,18 @@ An agent can send a request and never learn what happened: the response is lost,
 20. **Retention covers the window.** The owner declares a retention period and MUST keep the outcome of every operation identifier for at least that long after the operation ends. The retention period MUST be at least the request window plus the longest time the owner may take to process a request. Otherwise a late request whose outcome was already discarded would look new. Rule 3 holds for as long as the outcome is kept.
 21. **Evidence only advances.** Records MUST NOT be changed or removed within the retention period, so a lookup never reports an earlier outcome than one already reported. An agent that has verified a hold or a commitment MUST NOT downgrade it to unknown because a later lookup failed.
 
+### 5.5 Annotations
+
+Some systems need to leave, next to a commitment, the trace of what was done with it: an inference server, for instance, annotates the digest of each response it served under a grant of capacity. The object stays outside the register; only its digest is tied to the operation. An annotation is written by a connector, through the arbiter.
+
+22. **Not a transition.** An annotation MUST NOT write a record and MUST NOT change the state or the `seq` of any resource. The annotations of an operation have their own sequence. The register MUST accept an annotation only if its `epoch` is the current epoch and its `aseq` is the next position of that operation, and MUST reject any other. An arbiter that has been replaced does not annotate.
+23. **Only what was committed.** The register MUST accept an annotation only if a commitment of the operation is persisted: the operation is `committed`, or was committed and is now `cancelled`. On a cancelled operation it MUST accept annotations only within the **annotation window** after the cancellation was persisted, and MUST refuse them afterwards. The owner declares the window; one hour is the suggested default. A hold that was never confirmed takes no annotations. The register MUST make these checks against what it has persisted at the moment it persists the annotation, not against an arbiter's view: a commitment the arbiter has decided may still be rejected by the fence. The annotation keeps the state it was written in.
+24. **Once.** A repeat with the same idempotency key, or with a digest the operation already holds, MUST NOT create a second annotation. It returns the annotations of the operation.
+25. **A digest, never the content.** An annotation carries a `kind` and a `digest` and nothing else. It MUST NOT carry the annotated object, nor any text of a request or of a response. The owner MUST accept annotations only from the connectors it has authorized; how it authenticates them is the owner's choice.
+26. **Durable, and only added.** An implementation MUST NOT report an annotation as written before it is persisted. Annotations MUST NOT be changed or removed within the retention period. A lookup returns them with the epoch and the state each was written in.
+
+**What an annotation shows, and what it does not.** It shows that an authorized connector presented that digest for that operation, while the operation was in the recorded state and under the recorded epoch. It does not show that the annotated object is true, nor when the thing it describes happened. In particular, an annotation written after a cancellation says that the connector claims to have acted before it learned of the cancellation: the register cannot check that claim. An annotation carries no signature of its own; if the annotated object is signed, the digest covers the signature.
+
 Who acts on an unknown outcome inside an organization (who reconciles it, who keeps further actions on hold, who closes it) is outside these rules. No organizational decision turns an unknown outcome into a success or a failure.
 
 ## 6. Safety properties
@@ -137,14 +163,20 @@ An implementation that keeps the rules above has these properties. Each is an in
 | All or nothing | With a `commit` decision, every resource of the chain is prepared for it or committed to it. | `AllOrNothing` |
 | Clean abort | With an `abort` decision, no resource stays committed to the chain. | `AbortClean` |
 | Stable decision | A chain's decision is not reverted. | `DecisionStable` |
+| Annotations only on commitments | An annotation exists only on an operation whose commitment is persisted. | `AnnotateOnlyCommitted` |
+| Annotations leave resources alone | Writing an annotation changes neither the state nor the `seq` of a resource. | `AnnotateLeavesResource` |
+| One annotation per digest | A digest is annotated at most once on an operation. | `OneAnnotationPerDigest` |
+| No annotation from a replaced arbiter | Every annotation was written under the epoch that was current. | `AnnotateCurrentEpoch`, `AnnotationOrder` |
+| Annotations within the window | An annotation on a cancelled operation was written within the window. | `AnnotateWithinWindow` |
+| Annotations only advance | None is changed or removed. | `AnnotationsOnlyAdvance` |
 
 Rules 15 to 21 are not in the models yet; their properties are not in this table.
 
-The models also show that each rule is needed: removing the fence, the majority read, or the no-expiry rule for prepared resources produces a counterexample. See [`tla/README.md`](../tla/README.md).
+The models also show that each rule is needed: removing the fence, the majority read, the no-expiry rule for prepared resources, or one of the register's checks on annotations produces a counterexample. See [`tla/README.md`](../tla/README.md).
 
 ## 7. Conformance
 
-A conformance suite generated from the models' traces is planned. A first checker for running servers, written by hand from these rules, is in [`conformance/`](../conformance/); checks P5 to P7 cover rules 15 to 19. Until the suite exists, no implementation can claim OAP conformance.
+A conformance suite generated from the models' traces is planned. A first checker for running servers, written by hand from these rules, is in [`conformance/`](../conformance/); checks P5 to P7 cover rules 15 to 19, and P8, P9, F5 and F6 cover rules 22 to 26. Until the suite exists, no implementation can claim OAP conformance.
 
 ## 8. Open points
 
@@ -155,6 +187,8 @@ This draft is deliberately narrow. The following are not specified yet.
 - **Signed evidence and mandate binding.** The USP profile says how a business signs evidence. Mandate binding is not specified.
 - **What a signature proves.** A signed record shows what the owner attested. Exclusivity can be checked only against the complete ordered log of the resource, because a signer could sign two conflicting records. How a third party obtains that log is not specified.
 - **Rules 15 to 21 in the models.** Lookup, deadlines and retention are not modelled; an empty lookup and a lost response are not states of the current models.
+- **Annotations beyond one register.** The model of annotations has one resource and one register. Annotations in a replicated register and on chains are not modelled.
+- **Authentication of connectors and signed annotations.** Rule 25 leaves the authentication of a connector to the owner. An annotation carries no signature; whether it should is open.
 - **Hold duration, quotas and owner rules.** Left to the owner in this draft.
 - **Liveness.** The models check safety only.
 - **Several chained operations at once**, and the replicated register inside a chain.

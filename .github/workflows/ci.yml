@@ -25,7 +25,7 @@ jobs:
         working-directory: tla
         run: |
           set -e
-          for c in OapRegister:OapRegister OapReplica:OapReplica OapChain:OapChain; do
+          for c in OapRegister:OapRegister OapReplica:OapReplica OapChain:OapChain OapAnnotate:OapAnnotate; do
             java -cp tla2tools.jar tlc2.TLC -deadlock -workers auto -config "${c%%:*}.cfg" "${c##*:}.tla" | tee out.txt
             grep -q "No error has been found" out.txt
           done
@@ -34,7 +34,9 @@ jobs:
         run: |
           set -e
           for c in OapRegisterNoFence:OapRegister OapRegisterNoFenceDouble:OapRegister \
-                   OapReplicaNoFence:OapReplica OapReplicaSingleRead:OapReplica OapChainNoLock:OapChain; do
+                   OapReplicaNoFence:OapReplica OapReplicaSingleRead:OapReplica OapChainNoLock:OapChain \
+                   OapAnnotateNoFence:OapAnnotate OapAnnotateNoFenceDouble:OapAnnotate \
+                   OapAnnotateNoCommitted:OapAnnotate OapAnnotateNoWindow:OapAnnotate; do
             java -cp tla2tools.jar tlc2.TLC -deadlock -workers auto -config "${c%%:*}.cfg" "${c##*:}.tla" > out.txt || true
             grep -q "Invariant .* is violated" out.txt || { echo "${c%%:*} did not fail"; cat out.txt; exit 1; }
           done

@@ -1,6 +1,6 @@
 # OAP profile for the Universal Scheduling Protocol (USP)
 
-**Draft 0.4, 23 December 2026.** Published for review. It has not been reviewed by the USP authors or by any UCP council, and it will change. It profiles [`OAP-0.3-draft.md`](../../OAP-0.3-draft.md). Draft 0.4 adds Section 2.8: a request deadline, a lookup by operation identifier and a declared retention period, for an agent that does not know what became of its request.
+**Draft 0.5, 28 December 2026.** Published for review. It has not been reviewed by the USP authors or by any UCP council, and it will change. It profiles [`OAP-0.4-draft.md`](../../OAP-0.4-draft.md). Draft 0.5 adds Section 2.9, an optional way to annotate a booking with the digest of an external object. Draft 0.4 added Section 2.8: a request deadline, a lookup by operation identifier and a declared retention period, for an agent that does not know what became of its request.
 
 USP already tells a business that a slot must not be held or booked twice. This profile says how a business can keep that promise when its booking system fails over, restarts or runs as several instances, and how it can show afterwards that it did.
 
@@ -30,7 +30,7 @@ Those are the cases the OAP rules cover. They are checked in the TLA+ models in 
 
 ## 2. How USP maps onto OAP
 
-OAP's terms are those of the Vocabulary section of [`OAP-0.3-draft.md`](../../OAP-0.3-draft.md).
+OAP's terms are those of the Vocabulary section of [`OAP-0.4-draft.md`](../../OAP-0.4-draft.md).
 
 ### 2.1 Roles
 
@@ -139,9 +139,38 @@ The answer is `200` with `outcome: "no_record"` rather than `404`, so that a pla
 
 **What the platform does.** A platform that has no answer to a request treats it as unknown: never as refused, never as expired. It repeats the request with the same `Idempotency-Key`, or looks it up. It does not send a new key for the same slot until the first has an outcome or its deadline has passed. A platform that has verified a hold or a booking does not downgrade it because a later lookup failed. A platform SHOULD send `OAP-Not-After` on every hold: without it, `no_record` never becomes conclusive.
 
+### 2.9 Annotations
+
+Optional. A business that delivers what was booked through a system of its own (rules 22 to 26 call it a connector) may let that system leave, next to the booking, the digest of what it did: an inference service, for instance, annotates the digest of each response it served under a grant of capacity. The object stays with the business; only its digest is tied to the operation. Platforms do not annotate.
+
+`POST /operations/{operation_id}/annotations` (MCP: `oap_operation_annotate`), with an `Idempotency-Key`. The identifier is the one of Section 2.5. The body is exactly:
+
+```json
+{ "kind": "example-evidence/1", "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }
+```
+
+`kind` names the scheme of the annotated object and its version; `digest` is `sha256:` and 64 lowercase hexadecimal digits. A body with any other field is refused with `validation_error`: an annotation never carries the object, nor text of a request or a response.
+
+The answer is `200` with the annotations of the operation, in order. Each has `aseq` (its position, from 1), `kind`, `digest`, `epoch`, `state` (`committed` or `cancelled`, as the operation was when it was written) and `recorded_at`. The lookup of Section 2.8 returns the same list in `annotations`. An annotation writes no record: the `records` of the operation, its `outcome` and the `seq` of its slots stay as they were.
+
+| Situation | Answer |
+|---|---|
+| The same `Idempotency-Key` and body again, or a digest the operation already holds | `200`, the list unchanged |
+| The same `Idempotency-Key` with another body | `409` `idempotency_conflict` |
+| Nothing was committed under the identifier: a hold never converted, a refusal, an unknown identifier | `409` `not_committed` |
+| The booking was cancelled more than `annotation_window_seconds` ago | `409` `annotation_window_closed` |
+| The instance has been replaced | `503` `stale_epoch`; nothing is written |
+| The caller is not a connector the business authorized | `401` |
+
+These refusals are HTTP errors and not USP business outcomes, because the caller is the business's own connector and not a platform acting for a buyer. A server never answers `404` on this route, so a connector can tell a business that refuses an annotation from one that does not serve annotations.
+
+A cancelled booking still takes annotations for `annotation_window_seconds` after the cancellation is recorded (one hour unless the business declares otherwise), because the connector may learn of the cancellation after it has acted. Such an annotation carries `state: "cancelled"`; that the connector acted before it knew is its own claim.
+
+How the business authenticates its connector is its own choice (rule 25). The reference arbiter accepts a shared bearer token.
+
 ## 3. What a business must do to claim the profile
 
-A business claims the profile for a service when it keeps all the rules of [`OAP-0.3-draft.md`](../../OAP-0.3-draft.md), Section 5, for the slots of that service. In USP's terms:
+A business claims the profile for a service when it keeps all the rules of [`OAP-0.4-draft.md`](../../OAP-0.4-draft.md), Section 5, for the slots of that service. In USP's terms:
 
 1. **Every hold, release, expiry, booking and cancellation is a record** with an epoch, a position, the state before and the state after.
 2. **The store is the fence.** It accepts a record only from the instance that holds the current epoch for that slot, at the next position, and from the state it has stored. A late or stale instance is refused at the store, whatever it believes.
@@ -152,6 +181,8 @@ A business claims the profile for a service when it keeps all the rules of [`OAP
 7. **Outcomes can be looked up**, as in Section 2.8: the business serves the lookup, honours `OAP-Not-After`, and declares `operation_retention_seconds` and `request_window_seconds`.
 
 A business with a single, non-replicated store keeps rules 1 to 3, 6 and 7. Rules 4 and 5 apply as soon as there is more than one replica.
+
+Annotations (Section 2.9) are optional. A business that serves them keeps rules 22 to 26 and declares `annotations` and `annotation_window_seconds`.
 
 ## 4. The `allocation` object
 
@@ -168,7 +199,7 @@ A business that claims the profile MAY return an `allocation` object next to the
     "status": "active"
   },
   "allocation": {
-    "profile": "oap-usp/0.4",
+    "profile": "oap-usp/0.5",
     "operation_id": "550e8400-e29b-41d4-a716-446655440000",
     "epoch": 7,
     "seq": 42,
@@ -212,14 +243,16 @@ So, until the bodies that govern USP and UCP adopt a name of their own, a busine
 ```json
 "com.example.services.allocation_guarantee": [
   {
-    "version": "2026-12-23",
+    "version": "2026-12-28",
     "extends": "dev.usp-protocol.services.availability",
     "spec": "https://example.com/oap/usp-profile",
     "schema": "https://example.com/oap/allocation_guarantee.schema.json",
-    "oap_profile": "oap-usp/0.4",
+    "oap_profile": "oap-usp/0.5",
     "guarantee": "software",
     "request_window_seconds": 900,
-    "operation_retention_seconds": 2592000
+    "operation_retention_seconds": 2592000,
+    "annotations": true,
+    "annotation_window_seconds": 3600
   }
 ]
 ```
@@ -241,6 +274,7 @@ Returns the records of one hold, booking or operation, in order. Each record nam
 | Evidence of a hold | `GET /availability/holds/{hold_id}/allocation` | `oap_allocation_evidence` |
 | Evidence of a booking | `GET /bookings/{booking_id}/allocation` | `oap_allocation_evidence` |
 | Outcome of an operation (Section 2.8) | `GET /operations/{operation_id}/allocation` | `oap_operation_lookup` |
+| Annotate an operation (Section 2.9) | `POST /operations/{operation_id}/annotations` | `oap_operation_annotate` |
 
 **Signing.** A business that publishes signing keys in its profile (`keys`, as USP and UCP already define) SHOULD sign evidence responses with an HTTP message signature (RFC 9421), with the same algorithm and encoding USP requires for requests (ES256, raw `r||s`). The signature MUST cover `@status`, `content-digest`, `content-type` and `"@path";req`, so that it binds the body to the hold or booking it was asked about. A signed evidence response is what a platform or a third party keeps.
 
@@ -269,7 +303,7 @@ USP ships a test vector for two platforms racing for the last unit of a slot (`1
 [`conformance/oap_check.py`](../../../conformance/) is a program that asks a running server. It has three groups of checks:
 
 - **USP.** Races, retries, release, conversion, cancellation, reschedule and expiry, through the USP REST binding only. They run against any USP business that supports holds.
-- **Profile.** The rules this profile adds: identifiers never reused, the `allocation` object, evidence and its signature, chains, lookups and request deadlines.
+- **Profile.** The rules this profile adds: identifiers never reused, the `allocation` object, evidence and its signature, chains, lookups, request deadlines and annotations.
 - **Faults.** The cases of Section 1: the instance in charge is replaced, and the old one writes late. These need a small fault interface that a server exposes only in test builds; it is described in the conformance folder.
 
 The checks are written by hand from the rules. Generating them from the traces of the TLA+ models is still planned, and until then passing the checker is evidence, not a claim of OAP conformance.
@@ -284,4 +318,5 @@ The checks are written by hand from the rules. Generating them from the traces o
 - **UCP checkout extension.** Section 2.7 maps the flow. It does not define a UCP extension schema for carrying `allocation` inside a checkout.
 - **The coordinator of a chain** (Section 7.2): who runs it across businesses, and how they trust it.
 - **MCP binding of the additions.** The tool names of Section 7 and the `_meta.oap.not_after` field are proposed; there is no OpenRPC file yet.
+- **Annotations.** Section 2.9 leaves the authentication of the connector to the business and puts no signature on an annotation. Annotations are not modelled with a replicated store or on chains.
 - **Refusals are not records.** A refusal is kept under its identifier (Section 2.8), but it is not a transition of the slot, so it is not in the slot's log and not covered by the fence.

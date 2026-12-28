@@ -35,7 +35,7 @@
           "type": "string",
           "pattern": "^oap-usp/[0-9]+\\.[0-9]+$",
           "examples": [
-            "oap-usp/0.4"
+            "oap-usp/0.5"
           ]
         },
         "guarantee": {
@@ -48,6 +48,15 @@
         "chains": {
           "type": "boolean",
           "description": "The business serves the chain endpoints."
+        },
+        "annotations": {
+          "type": "boolean",
+          "description": "The business serves the annotation endpoint (OAP rules 22 to 26)."
+        },
+        "annotation_window_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How long after its cancellation an operation still takes annotations (OAP rule 23). One hour if not declared."
         },
         "request_window_seconds": {
           "type": "integer",

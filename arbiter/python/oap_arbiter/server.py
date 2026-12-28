@@ -4,15 +4,16 @@
 
 It serves the part of the Universal Scheduling Protocol (USP) that the OAP
 profile maps (availability, holds, bookings, cancel, reschedule), the
-additions of the profile (evidence, outcome lookup, chains, request deadlines) and, only when asked with
+additions of the profile (evidence, outcome lookup, annotations, chains, request deadlines) and, only when asked with
 --test-control, the fault interface the conformance checker uses.
 
 It is not a complete USP business: no catalog feed, no payments, no webhooks,
-no request authentication. Do not put it in front of real customers.
+no request authentication (only an optional shared token for annotations). Do not put it in front of real customers.
 """
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import re
 import threading
@@ -33,9 +34,11 @@ class Node:
     """One store and the arbiter instance that currently holds its lease."""
 
     def __init__(self, path=None, fence=True, hold_ttl=420, catalog=None, signer=None,
-                 request_window=900, retention=30 * 86400):
+                 request_window=900, retention=30 * 86400, annotate_window=3600,
+                 connector_token=None):
         self.request_window, self.retention = request_window, retention
-        self.register = Register(path, fence=fence)
+        self.connector_token = connector_token
+        self.register = Register(path, fence=fence, annotate_window=annotate_window)
         self.catalog = catalog or json.loads(json.dumps(DEMO_CATALOG))
         self.hold_ttl = hold_ttl
         self.offset = 0.0  # test control: seconds added to the clock
@@ -94,6 +97,9 @@ def profile(node, arb, req):
         "oap": {"profile": PROFILE, "guarantee": "software", "epoch": arb.epoch,
                 "request_window_seconds": arb.request_window,
                 "operation_retention_seconds": arb.retention,
+                "annotations": True,
+                "annotation_window_seconds": node.register.annotate_window,
+                "annotation_authentication": "bearer" if node.connector_token else "none",
                 "test_control": bool(req.server.test_control)}}
     if node.signer:
         body["keys"] = [node.signer.jwk]
@@ -156,6 +162,15 @@ def booking_evidence(node, arb, req, booking_id):
 @route("GET", r"/operations/([^/]+)/allocation")
 def operation_lookup(node, arb, req, op_id):
     return 200, arb.lookup(unquote(op_id))
+
+
+@route("POST", r"/operations/([^/]+)/annotations")
+def annotate(node, arb, req, op_id):
+    if node.connector_token:
+        given = req.headers.get("Authorization") or ""
+        if not hmac.compare_digest(given.encode(), ("Bearer " + node.connector_token).encode()):
+            raise Invalid("unauthorized", "Annotations are accepted only from the owner's connector.", 401)
+    return 200, arb.annotate(unquote(op_id), req.body, req.key)
 
 
 @route("POST", r"/chains")
@@ -283,6 +298,11 @@ def main(argv=None):
                    help="how far ahead OAP-Not-After may be set, in seconds (default 900)")
     p.add_argument("--retention", type=int, default=30 * 86400,
                    help="declared retention of finished operations, in seconds (default 30 days)")
+    p.add_argument("--annotate-window", type=int, default=3600,
+                   help="seconds a cancelled operation still takes annotations (default 3600)")
+    p.add_argument("--connector-token",
+                   help="shared token the connector sends as 'Authorization: Bearer' to annotate. "
+                        "Without it, anyone who reaches the arbiter can annotate.")
     p.add_argument("--sign", action="store_true", help="sign evidence responses (needs 'cryptography')")
     p.add_argument("--test-control", action="store_true", help="expose the fault interface under /_oap/test/")
     p.add_argument("--no-fence", action="store_true",
@@ -291,6 +311,7 @@ def main(argv=None):
     catalog = json.load(open(a.catalog, encoding="utf-8")) if a.catalog else None
     server = make_server(a.host, a.port, path=a.data, fence=not a.no_fence, hold_ttl=a.hold_ttl,
                          request_window=a.request_window, retention=a.retention,
+                         annotate_window=a.annotate_window, connector_token=a.connector_token,
                          catalog=catalog, signer=signing.Signer() if a.sign else None,
                          test_control=a.test_control)
     print(f"OAP reference arbiter ({PROFILE}) on http://{a.host}:{a.port}  epoch {server.node.current.epoch}"
