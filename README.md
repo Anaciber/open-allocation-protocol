@@ -30,12 +30,12 @@ Evidence of a hold or a booking can be signed by the business that answers (USP 
 
 | Part | Folder | State |
 |---|---|---|
-| Specification | [`spec/`](spec/) | draft 0.3 of the commitment semantics |
-| Profile for the Universal Scheduling Protocol (USP) | [`spec/profiles/usp/`](spec/profiles/usp/) | draft 0.4, not yet reviewed outside the project |
+| Specification | [`spec/`](spec/) | draft 0.4 of the commitment semantics |
+| Profile for the Universal Scheduling Protocol (USP) | [`spec/profiles/usp/`](spec/profiles/usp/) | draft 0.5, not yet reviewed outside the project |
 | TLA+ model and safety properties | [`tla/`](tla/) | published, checked with TLC |
 | Reference arbiter, single node, in Python | [`arbiter/python/`](arbiter/python/) | works; written to be read and tested against |
 | Reference arbiter in Rust, replicated | [`arbiter/`](arbiter/) | in preparation |
-| `oap-check`, a checker for running USP servers | [`conformance/`](conformance/) | 20 checks, written by hand from the rules |
+| `oap-check`, a checker for running USP servers | [`conformance/`](conformance/) | 24 checks, written by hand from the rules |
 | Conformance suite generated from the model's traces | [`conformance/`](conformance/) | planned |
 | MCP server, A2A skill, SDKs in Rust, TypeScript and Python | `sdk/` | planned |
 

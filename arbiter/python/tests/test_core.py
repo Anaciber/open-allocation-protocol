@@ -330,5 +330,130 @@ class UnknownOutcomeTest(unittest.TestCase):
             Arbiter(Register(), CATALOG, request_window=200000, retention=200030)
 
 
+D1, D2 = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+NOTE = {"kind": "example-evidence/1", "digest": D1}
+
+
+class AnnotateTest(unittest.TestCase):
+    """Rules 22 to 26: annotations of an operation that was committed."""
+
+    def setUp(self):
+        self.clock = Clock()
+        self.reg = Register(annotate_window=3600)
+        self.a = Arbiter(self.reg, CATALOG, clock=self.clock)
+
+    def committed(self, slot="s1", key="k1"):
+        return self.a.book("court", slot, self.a.hold("court", slot, 1, key)["id"])
+
+    def test_an_annotation_is_kept_and_no_resource_changes(self):
+        self.committed()
+        before = self.reg.read()
+        notes = self.a.annotate("k1", NOTE, "n1")["annotations"]
+        self.assertEqual([(n["aseq"], n["digest"], n["epoch"], n["state"]) for n in notes],
+                         [(1, D1, self.a.epoch, "committed")])
+        self.assertEqual(self.reg.read(), before)  # no record, no new seq
+        self.assertEqual(self.a.lookup("k1")["annotations"], notes)
+        self.assertEqual(self.a.lookup("k1")["outcome"], "committed")
+
+    def test_the_same_key_or_the_same_digest_annotates_once(self):
+        self.committed()
+        self.a.annotate("k1", NOTE, "n1")
+        self.a.annotate("k1", NOTE, "n1")                     # same key
+        self.a.annotate("k1", NOTE, "n2")                     # same digest, other key
+        notes = self.a.annotate("k1", {"kind": "example-evidence/1", "digest": D2}, "n3")["annotations"]
+        self.assertEqual([(n["aseq"], n["digest"]) for n in notes], [(1, D1), (2, D2)])
+        self.assertEqual(code(self.a.annotate, "k1", {"kind": "example-evidence/1", "digest": D2}, "n1"),
+                         "idempotency_conflict")
+
+    def test_only_what_was_committed_takes_annotations(self):
+        self.a.hold("court", "s1", 1, "k1")
+        self.assertEqual(code(self.a.annotate, "k1", NOTE, "n1"), "not_committed")      # held
+        self.assertEqual(code(self.a.annotate, "nobody", NOTE, "n1"), "not_committed")  # no record
+        self.a.release(self.a.hold("court", "s1", 1, "k1")["id"])
+        self.assertEqual(code(self.a.annotate, "k1", NOTE, "n1"), "not_committed")      # released
+        self.assertEqual(self.reg.annotations, {})
+
+    def test_a_cancelled_operation_takes_annotations_only_within_the_window(self):
+        b = self.committed()
+        self.a.cancel(b["id"])
+        self.clock.now += 3600
+        notes = self.a.annotate("k1", NOTE, "n1")["annotations"]
+        self.assertEqual(notes[0]["state"], "cancelled")
+        self.clock.now += 1
+        self.assertEqual(code(self.a.annotate, "k1", {"kind": "example-evidence/1", "digest": D2}, "n2"),
+                         "annotation_window_closed")
+        self.assertEqual(len(self.a.lookup("k1")["annotations"]), 1)
+
+    def test_the_window_is_a_parameter_of_the_register(self):
+        reg = Register(annotate_window=10)
+        a = Arbiter(reg, CATALOG, clock=self.clock)
+        b = a.book("court", "s1", a.hold("court", "s1", 1, "k1")["id"])
+        a.cancel(b["id"])
+        self.clock.now += 11
+        self.assertEqual(code(a.annotate, "k1", NOTE, "n1"), "annotation_window_closed")
+
+    def test_an_annotation_carries_a_digest_and_nothing_else(self):
+        self.committed()
+        for bad in ({"kind": "example-evidence/1", "digest": D1, "text": "the answer"},
+                    {"kind": "example-evidence/1"},
+                    {"kind": "Example Evidence", "digest": D1},
+                    {"kind": "example-evidence/1", "digest": "sha256:abc"},
+                    {"kind": "example-evidence/1", "digest": "the answer itself"}):
+            self.assertEqual(code(self.a.annotate, "k1", bad, "n1"), "validation_error")
+        self.assertEqual(code(self.a.annotate, "k1", NOTE, None), "validation_error")
+        self.assertEqual(self.reg.annotations, {})
+
+    def test_a_replaced_instance_does_not_annotate(self):
+        self.committed()
+        new = Arbiter(self.reg, CATALOG, clock=self.clock)
+        with self.assertRaises(Stale):
+            self.a.annotate("k1", NOTE, "n1")
+        self.assertEqual(self.reg.annotations, {})
+        self.assertEqual(new.annotate("k1", NOTE, "n1")["annotations"][0]["epoch"], new.epoch)
+
+    def test_the_register_fences_annotations_by_epoch_and_position(self):
+        self.committed()
+        op = self.a.lookup("k1")["records"] and self.a._outcome("k1")[1][-1]
+        note = {"aseq": 1, "kind": "example-evidence/1", "digest": D1, "epoch": self.a.epoch,
+                "at": _iso(self.clock()), "ikey": "n1"}
+        for bad in (dict(note, epoch=self.a.epoch - 1), dict(note, aseq=2)):
+            with self.assertRaises(Fenced):
+                self.reg.annotate(op, bad, self.clock())
+        self.reg.annotate(op, note, self.clock())
+        with self.assertRaises(Fenced):
+            self.reg.annotate(op, dict(note, digest=D2), self.clock())  # position 1 is taken
+
+    def test_annotations_survive_a_restart(self):
+        path = os.path.join(tempfile.mkdtemp(), "register.jsonl")
+        a = Arbiter(Register(path), CATALOG, clock=self.clock)
+        b = a.book("court", "s1", a.hold("court", "s1", 1, "k1")["id"])
+        a.annotate("k1", NOTE, "n1")
+        a.cancel(b["id"])
+        again = Arbiter(Register(path), CATALOG, clock=self.clock)
+        self.assertEqual([n["digest"] for n in again.lookup("k1")["annotations"]], [D1])
+        again.annotate("k1", NOTE, "n9")  # the same digest, after the restart
+        notes = again.annotate("k1", {"kind": "example-evidence/1", "digest": D2}, "n2")["annotations"]
+        self.assertEqual([(n["aseq"], n["state"]) for n in notes], [(1, "committed"), (2, "cancelled")])
+        self.clock.now += 3601  # the cancellation time is rebuilt from the log too
+        third = {"kind": "example-evidence/1", "digest": "sha256:" + "3" * 64}
+        self.assertEqual(code(again.annotate, "k1", third, "n3"), "annotation_window_closed")
+
+    def test_a_chain_takes_annotations_once_committed(self):
+        c = self.a.chain_prepare([{"service_id": "court", "slot_id": "s1"},
+                                  {"service_id": "court", "slot_id": "s2"}], None, "c1")
+        self.assertEqual(code(self.a.annotate, "c1", NOTE, "n1"), "not_committed")  # prepared
+        self.a.chain_decide(c["id"], "commit")
+        self.assertEqual(len(self.a.annotate("c1", NOTE, "n1")["annotations"]), 1)
+
+    def test_concurrent_annotations_of_one_digest_leave_one(self):
+        self.committed()
+        threads = [threading.Thread(target=self.a.annotate, args=("k1", NOTE, f"n{i}")) for i in range(16)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(self.reg.annotations[self.a._outcome("k1")[1][-1]]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

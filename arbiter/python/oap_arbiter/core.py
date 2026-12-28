@@ -1,8 +1,8 @@
 # Copyright 2026 The Open Allocation Protocol Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Register and single-node arbiter for the Open Allocation Protocol, draft 0.3.
+"""Register and single-node arbiter for the Open Allocation Protocol, draft 0.4.
 
-This module is written to be read next to spec/OAP-0.3-draft.md. Rule numbers
+This module is written to be read next to spec/OAP-0.4-draft.md. Rule numbers
 in the comments are the rule numbers of Section 5 of that document.
 
 It is a reference, not a product: one process, one store, no replication.
@@ -13,16 +13,27 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
 
-PROFILE = "oap-usp/0.4"
+PROFILE = "oap-usp/0.5"
+ANNOTATION_KIND = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}/[0-9]{1,4}$")
+ANNOTATION_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 AVAILABLE = ("free", "cancelled")
 
 
 class Fenced(Exception):
     """The register refused a record (rule 1)."""
+
+
+class AnnotationRefused(Exception):
+    """The register refused an annotation for a reason other than the fence (rules 23 and 24)."""
+
+    def __init__(self, code, detail):
+        super().__init__(detail)
+        self.code, self.detail = code, detail
 
 
 class Stale(Exception):
@@ -60,6 +71,10 @@ def _parse_time(value):
     return moment.timestamp()
 
 
+def _timestamp(iso):
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
 def _digest(*parts):
     return hashlib.sha256("\x1f".join(str(p) for p in parts).encode()).hexdigest()[:20]
 
@@ -79,8 +94,12 @@ class Register:
     the next epoch, and from then on only records of that epoch are accepted.
     """
 
-    def __init__(self, path=None, fence=True):
+    def __init__(self, path=None, fence=True, annotate_window=3600):
         self.fence = fence
+        self.annotate_window = annotate_window  # seconds an operation takes annotations after its cancellation
+        self.annotations = {}  # operation identifier -> list of annotations; not records of any resource
+        self.committed = set()  # operations with a persisted commitment
+        self.cancelled_at = {}  # operation -> when its cancellation was persisted
         self.epoch = 0
         self.logs = {}  # key -> list of records
         self.refusals = {}  # operation identifier -> (fingerprint, code, content); rule 19
@@ -99,9 +118,21 @@ class Register:
             self.epoch = entry["epoch"]
         elif entry["t"] == "refusal":
             self.refusals[entry["key"]] = (entry["fp"], entry["code"], entry["content"])
+        elif entry["t"] == "ann":
+            self.annotations.setdefault(entry["op"], []).append(entry["ann"])
         else:
             self.logs.setdefault(entry["key"], []).append(entry["rec"])
             self.count = max(self.count, entry["rec"]["n"])
+            self._index(entry["key"], entry["rec"])
+
+    def _index(self, key, rec):
+        """What the register needs to know about an operation to accept an annotation."""
+        if key.startswith("chain:"):
+            return
+        if rec["to"] == "committed":
+            self.committed.add(rec["op"])
+        elif rec["to"] == "cancelled":
+            self.cancelled_at.setdefault(rec["op"], _timestamp(rec["at"]))
 
     def _persist(self, entry):
         if self._file:
@@ -134,7 +165,31 @@ class Register:
             rec = dict(rec, n=self.count)
             self.logs.setdefault(key, []).append(rec)
             self._persist({"t": "rec", "key": key, "rec": rec})  # rule 2: durable first
+            self._index(key, rec)
             return rec
+
+    def annotate(self, op, ann, now):
+        """Accept an annotation of an operation, or refuse it. Rules 22 to 26.
+
+        An annotation is not a record: it has its own position (`aseq`) in the
+        sequence of the operation and leaves every resource as it was. The three
+        checks are made here, against what is persisted, and not by the arbiter
+        against its view (the model shows why: OapAnnotate, `AcceptAnn`).
+        """
+        with self._lock:
+            held = self.annotations.get(op, [])
+            if self.fence and (ann["epoch"] != self.epoch or ann["aseq"] != len(held) + 1):
+                raise Fenced(op)  # rule 22
+            if op not in self.committed:
+                raise AnnotationRefused("not_committed", "The operation was never committed.")  # rule 23
+            cancelled = self.cancelled_at.get(op)
+            if cancelled is not None and now > cancelled + self.annotate_window:
+                raise AnnotationRefused("annotation_window_closed",
+                                        "The operation was cancelled and its annotation window has closed.")
+            ann = dict(ann, state="cancelled" if cancelled is not None else "committed")
+            self.annotations.setdefault(op, []).append(ann)
+            self._persist({"t": "ann", "op": op, "ann": ann})  # rule 26: durable first
+            return ann
 
     def read(self):
         with self._lock:
@@ -178,6 +233,8 @@ class Arbiter:
         records = [(r["n"], k, r) for k, log in register.read().items() for r in log]
         for _, key, rec in sorted(records, key=lambda x: x[0]):
             self._apply(key, rec)
+        with register._lock:  # the annotations too are rebuilt from what is persisted
+            self.notes = {op: list(notes) for op, notes in register.annotations.items()}
         self._recover()
 
     # ----- the register view -------------------------------------------------
@@ -594,44 +651,103 @@ class Arbiter:
                 "epoch": last["epoch"], "seq": last["seq"], "from": last["from"],
                 "to": last["to"], "guarantee": "software"}
 
+    def _outcome(self, op_id):
+        """The recorded outcome of an operation identifier and the operations its records carry."""
+        outcome, ops, refusal = "no_record", [], None
+        kind, ref = ("hold", op_id) if op_id in self.holds else self.ops.get(op_id, (None, None, None))[::2]
+        if kind == "hold":
+            h = self.holds[ref]
+            if h["status"] == "converted":
+                canceled = self.bookings[h["booking_id"]]["status"] == "canceled"
+                outcome = "cancelled" if canceled else "committed"
+            elif h["status"] == "active":
+                # A hold ends when its time runs out. The expiry record is
+                # written later, when the slot is next used: a lookup writes nothing.
+                outcome = "expired" if h["expires"] <= self.clock() else "held"
+            else:
+                outcome = h["status"]
+            ops = [h["op"]]
+        elif kind in ("booking", "reschedule", "cancel"):
+            b = self.bookings[ref]
+            outcome, ops = ("cancelled" if b["status"] == "canceled" else "committed"), b["ops"]
+        elif kind == "chain":
+            c = self.chains[ref]
+            outcome = {"none": "prepared", "commit": "committed", "abort": "aborted",
+                       "cancel": "cancelled"}[c["decision"]]
+            ops = [c["op"]]
+        elif op_id in self.refused:
+            outcome, refusal = "refused", self.refused[op_id][1]
+        return outcome, ops, refusal
+
+    def _current(self):
+        """A replaced instance must not answer from its old view, nor annotate.
+
+        It could say "no record" for a hold its successor granted. With a single
+        store the lease directory is the register, so this is the read-side fence.
+        """
+        if self.stale or self.reg.epoch != self.epoch:
+            self.stale = True
+            raise Stale()
+
     def lookup(self, op_id):
         """Rules 15 to 18: the recorded outcome of an operation identifier. Writes nothing."""
         with self.lock:
-            # A replaced instance must not answer from its old view: it could say
-            # "no record" for a hold its successor granted. With a single store the
-            # lease directory is the register, so this is the read-side fence.
-            if self.stale or self.reg.epoch != self.epoch:
-                self.stale = True
-                raise Stale()
-            outcome, ops, refusal = "no_record", [], None
-            kind, ref = ("hold", op_id) if op_id in self.holds else self.ops.get(op_id, (None, None, None))[::2]
-            if kind == "hold":
-                h = self.holds[ref]
-                if h["status"] == "converted":
-                    canceled = self.bookings[h["booking_id"]]["status"] == "canceled"
-                    outcome = "cancelled" if canceled else "committed"
-                elif h["status"] == "active":
-                    # A hold ends when its time runs out. The expiry record is
-                    # written later, when the slot is next used: a lookup writes nothing.
-                    outcome = "expired" if h["expires"] <= self.clock() else "held"
-                else:
-                    outcome = h["status"]
-                ops = [h["op"]]
-            elif kind in ("booking", "reschedule", "cancel"):
-                b = self.bookings[ref]
-                outcome, ops = ("cancelled" if b["status"] == "canceled" else "committed"), b["ops"]
-            elif kind == "chain":
-                c = self.chains[ref]
-                outcome = {"none": "prepared", "commit": "committed", "abort": "aborted",
-                           "cancel": "cancelled"}[c["decision"]]
-                ops = [c["op"]]
-            elif op_id in self.refused:
-                outcome, refusal = "refused", self.refused[op_id][1]
+            self._current()
+            outcome, ops, refusal = self._outcome(op_id)
             answer = self.evidence(ops) if ops else {"profile": PROFILE, "guarantee": "software", "records": []}
-            answer.update(operation_id=op_id, outcome=outcome, retention_seconds=self.retention)
+            answer.update(operation_id=op_id, outcome=outcome, retention_seconds=self.retention,
+                          annotations=self.annotations(ops))
             if refusal:
                 answer["refusal"] = refusal
             return answer
+
+    # ----- annotations ---------------------------------------------------------
+
+    def annotations(self, ops):
+        """The annotations of these operations, in the order they were written."""
+        return [{"operation_id": op, "aseq": a["aseq"], "kind": a["kind"], "digest": a["digest"],
+                 "epoch": a["epoch"], "state": a["state"], "recorded_at": a["at"]}
+                for op in ops for a in self.notes.get(op, [])]
+
+    def annotate(self, op_id, body, key):
+        """Rules 22 to 26: tie a digest to an operation that was committed.
+
+        No transition is written. The annotation goes to the operation's own
+        sequence, through the fence, and is durable before the answer.
+        """
+        if not key:
+            raise Invalid("validation_error", "This profile requires Idempotency-Key on annotations.")
+        if not isinstance(body, dict) or set(body) != {"kind", "digest"}:
+            # Rule 25: a digest and the name of its scheme, never the content itself.
+            raise Invalid("validation_error", "An annotation carries 'kind' and 'digest' and nothing else.")
+        kind, digest = body["kind"], body["digest"]
+        if not isinstance(kind, str) or not ANNOTATION_KIND.match(kind):
+            raise Invalid("validation_error", "'kind' is a short lowercase name and a version, like 'name/1'.")
+        if not isinstance(digest, str) or not ANNOTATION_DIGEST.match(digest):
+            raise Invalid("validation_error", "'digest' is 'sha256:' and 64 lowercase hexadecimal digits.")
+        with self.lock:
+            self._current()
+            ops = self._outcome(op_id)[1]
+            if not ops:
+                raise Invalid("not_committed", "No commitment is recorded for this operation.", 409)
+            op = ops[-1]  # after a reschedule, the operation the booking is committed to now
+            notes = self.notes.setdefault(op, [])
+            same_key = next((a for a in notes if a["ikey"] == key), None)
+            if same_key and (same_key["kind"], same_key["digest"]) != (kind, digest):
+                raise Invalid("idempotency_conflict",
+                              "This Idempotency-Key was used for another annotation.", 409)
+            # Rule 24: the same key or the same digest does not annotate again.
+            if not same_key and not any(a["digest"] == digest for a in notes):
+                ann = {"aseq": len(notes) + 1, "kind": kind, "digest": digest, "epoch": self.epoch,
+                       "at": _iso(self.clock()), "ikey": key}
+                try:
+                    notes.append(self.reg.annotate(op, ann, self.clock()))
+                except Fenced:
+                    self.stale = True
+                    raise Stale() from None
+                except AnnotationRefused as r:
+                    raise Invalid(r.code, r.detail, 409) from None
+            return {"profile": PROFILE, "operation_id": op_id, "annotations": self.annotations([op])}
 
     def evidence(self, ops):
         records = []

@@ -2,6 +2,14 @@
 
 Weekly status notes live in [`status/`](status/). This file lists notable changes.
 
+## 2026-W53
+
+- **Specification draft 0.4** (28 Dec 2026). New Section 5.5, rules 22 to 26: **Annotate**, an operation that ties the digest of an external object to an operation that was committed, without writing a transition. Annotations have their own sequence per operation and pass the fence; they are accepted only on what was committed, and on a cancelled operation only within a declared window (one hour by default); the same key or the same digest annotates once; an annotation carries a digest, never content. Rules 1 to 21 are unchanged.
+- **TLA+ model `OapAnnotate`**: annotations next to one resource and one register, with seven properties and four variants that must fail. The model moved one check: whether an operation was committed has to be checked by the register against what it has persisted, not by the arbiter against its view.
+- **USP profile draft 0.5** (28 Dec 2026). Section 2.9: `POST /operations/{operation_id}/annotations`; the lookup returns `annotations`. Optional; a business that serves it declares `annotations` and `annotation_window_seconds`.
+- **Reference arbiter**: serves annotations, with `--annotate-window` and an optional `--connector-token`.
+- **`oap-check` 0.5.0**: checks P8 and P9 (annotations) and F5 and F6 (a replaced instance, the window after a cancellation). 24 checks.
+
 ## 2026-W52
 
 - **Specification draft 0.3** (23 Dec 2026). New Section 5.4, rules 15 to 21, for operations whose outcome the agent does not know: one identifier creates at most one hold; a lookup by operation identifier; "unknown" is the agent's view, never a state in the register; an empty lookup proves nothing before the request's deadline; a request deadline; a retention period that covers the request window; evidence only advances. From the discussion in [AAIF Agentic Commerce WG issue #15](https://github.com/aaif/wg-agentic-commerce/issues/15) with Sascha Witaseck, minikwave and Dr. Islam Gouda. Rules 1 to 14 are unchanged; rules 15 to 21 are not in the models yet.

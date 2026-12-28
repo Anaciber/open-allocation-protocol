@@ -12,14 +12,15 @@ Status: early draft (0.x), published for review. Not yet reviewed outside the pr
 - If a hold request gets no answer, the outcome is unknown, not refused. Retry with the same key, or look it up at `GET /operations/{operation_id}/allocation`. Do not send a new key until the first has an outcome or its deadline has passed.
 - Send `OAP-Not-After` (an RFC 3339 time) with a hold so that a late request is refused. `no_record` from a lookup proves nothing before that time.
 - You can ask for the evidence of a hold or booking at `GET /availability/holds/{hold_id}/allocation` or `GET /bookings/{booking_id}/allocation`. The response may be signed (RFC 9421).
-- A business declares the capability in its USP profile as `{reverse-domain}.services.allocation_guarantee` with `oap_profile: "oap-usp/0.4"`.
+- A business declares the capability in its USP profile as `{reverse-domain}.services.allocation_guarantee` with `oap_profile: "oap-usp/0.5"`.
+- Annotations (`POST /operations/{operation_id}/annotations`) are for the business's own systems, not for agents. A lookup may return them in `annotations`: each is the digest of an object the business keeps, tied to your operation.
 
 ## Documents
 
-- [Commitment semantics, draft 0.3](spec/OAP-0.3-draft.md): states, operations and the twenty-one rules.
-- [Profile for the Universal Scheduling Protocol, draft 0.4](spec/profiles/usp/README.md): how USP holds, bookings, reschedules and UCP-native checkout map onto the rules.
+- [Commitment semantics, draft 0.4](spec/OAP-0.4-draft.md): states, operations and the twenty-six rules.
+- [Profile for the Universal Scheduling Protocol, draft 0.5](spec/profiles/usp/README.md): how USP holds, bookings, reschedules and UCP-native checkout map onto the rules.
 - [JSON Schema of the profile's objects](spec/profiles/usp/allocation_guarantee.schema.json)
-- [OpenAPI of the lookup, evidence and chain calls](spec/profiles/usp/oap-usp-additions.openapi.yaml)
+- [OpenAPI of the lookup, evidence, annotation and chain calls](spec/profiles/usp/oap-usp-additions.openapi.yaml)
 - [TLA+ models and results](tla/README.md)
 
 ## Tools

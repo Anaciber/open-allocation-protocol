@@ -7,11 +7,12 @@ A row may be anonymous ("a restaurant booking platform, sandbox"). Failures are 
 | Date | System | Guarantee | Adapter | Passed | Failed | Skipped | Checker | Reported by | Notes |
 |---|---|---|---|---|---|---|---|---|---|
 | 2026-12-15 | OAP reference arbiter (Python, single node), this repository | software | usp-rest | 17 | 0 | 0 | 0.3.1 | project CI | Full run with the fault interface. |
+| 2026-12-28 | OAP reference arbiter (Python, single node), this repository | software | usp-rest | 24 | 0 | 0 | 0.5.0 | project CI | Full run with the fault interface, annotations included. |
 | 2026-12-15 | Same arbiter started with `--no-fence` | none | usp-rest | 0 | 2 | 0 | 0.3.1 | project CI | Only F1 and F2 run. Both report a double allocation, as intended: this row shows what a failure looks like. |
 
 ## Reading a row
 
-- **Passed, failed, skipped** count the 20 checks listed in [README.md](README.md). A skip means the system does not offer the call (for example reschedule) or the fault interface, not that it failed.
+- **Passed, failed, skipped** count the checks listed in [README.md](README.md). A skip means the system does not offer the call (for example reschedule) or the fault interface, not that it failed.
 - **Guarantee** is `software` or `hardware` as the USP profile defines them, or `none` if the system does not claim the profile.
 - No row is a claim of OAP conformance. See "What a pass means" in the README.
 

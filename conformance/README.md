@@ -11,7 +11,7 @@ python conformance/oap_check.py --base-url https://test.business.example \
 
 **If your system has its own API, not USP,** write an adapter of about fifty lines and pass it with `--adapter`: start from [`adapters/template.py`](adapters/template.py). Results anyone has reported are in [RESULTS.md](RESULTS.md); add yours with the *Checker result* issue template.
 
-Python 3.10 or later, standard library only. The checker creates holds and bookings: point it at a test system. Give it free slots of an `appointment`-type service (one unit per slot); a full run uses 24, and checks that lack slots are skipped. `--json report.json` writes the result to a file. The exit code is 0 when nothing failed.
+Python 3.10 or later, standard library only. The checker creates holds and bookings: point it at a test system. Give it free slots of an `appointment`-type service (one unit per slot); a full run uses 32, and checks that lack slots are skipped. `--json report.json` writes the result to a file. The exit code is 0 when nothing failed.
 
 ## The checks
 
@@ -33,12 +33,16 @@ Python 3.10 or later, standard library only. The checker creates holds and booki
 | P5 | Profile | A hold whose response was lost can be looked up; an identifier never sent is `no_record`; a lookup writes nothing | OAP rules 16 and 18 |
 | P6 | Profile | A request after its `OAP-Not-After` time is refused with `deadline_passed`, and a retry does not change that | OAP rule 19 |
 | P7 | Profile | A retry after a hold lapsed returns `expired`, never a new active hold | OAP rules 3 and 15 |
+| P8 | Profile | A digest sent nine times is annotated once; a second digest takes position 2; no record and no outcome changes; the lookup returns the annotations; a key reused for another digest gets 409 | OAP rules 22 and 24 to 26 |
+| P9 | Profile | A hold never confirmed and an identifier never sent take no annotations; a body that is not exactly a kind and a digest is refused | OAP rules 23 and 25 |
 | F1 | Faults | A replaced instance cannot hold a slot | OAP rule 1 |
 | F2 | Faults | A replaced instance cannot confirm late | OAP rule 1 |
 | F3 | Faults | What was acknowledged survives a takeover | OAP rule 2 |
 | F4 | Faults | Each takeover raises the epoch, and the log goes on from where it was | OAP 1 |
+| F5 | Faults | A replaced instance cannot annotate | OAP rule 22 |
+| F6 | Faults | A cancelled operation takes annotations within the declared window and not after it | OAP rule 23 |
 
-U9 and P7 need time to pass: use the fault interface, or `--wait-expiry SECONDS` with the server's hold duration. P5 to P7 are skipped for a server that declares a profile older than `oap-usp/0.4`.
+U9 and P7 need time to pass: use the fault interface, or `--wait-expiry SECONDS` with the server's hold duration. P5 to P7 are skipped for a server that declares a profile older than `oap-usp/0.4`. P8, P9, F5 and F6 are skipped for a profile older than `oap-usp/0.5` and for a server that does not declare annotations, which are optional; if the server asks its connector for a bearer token, pass it with `--connector-token`.
 
 ## The fault interface
 
