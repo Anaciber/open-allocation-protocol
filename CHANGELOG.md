@@ -4,6 +4,7 @@ Weekly status notes live in [`status/`](status/). This file lists notable change
 
 ## 2026-W53
 
+- Weekly status note [`status/2026-W53.md`](status/2026-W53.md): draft 0.4 and profile 0.5 (annotations), stated limits.
 - **Specification draft 0.4** (28 Dec 2026). New Section 5.5, rules 22 to 26: **Annotate**, an operation that ties the digest of an external object to an operation that was committed, without writing a transition. Annotations have their own sequence per operation and pass the fence; they are accepted only on what was committed, and on a cancelled operation only within a declared window (one hour by default); the same key or the same digest annotates once; an annotation carries a digest, never content. Rules 1 to 21 are unchanged.
 - **TLA+ model `OapAnnotate`**: annotations next to one resource and one register, with seven properties and four variants that must fail. The model moved one check: whether an operation was committed has to be checked by the register against what it has persisted, not by the arbiter against its view.
 - **USP profile draft 0.5** (28 Dec 2026). Section 2.9: `POST /operations/{operation_id}/annotations`; the lookup returns `annotations`. Optional; a business that serves it declares `annotations` and `annotation_window_seconds`.
